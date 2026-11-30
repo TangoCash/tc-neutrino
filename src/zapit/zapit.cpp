@@ -65,10 +65,10 @@
 #include <pwrmngr.h>
 #endif
 
-#include <hardware/audio.h>
-#include <hardware/ca.h>
-#include <hardware/dmx.h>
-#include <hardware/video.h>
+#include <audio_hal.h>
+#include <ca_hal.h>
+#include <dmx_hal.h>
+#include <video_hal.h>
 
 #include <driver/abstime.h>
 #include <system/set_threadname.h>
@@ -1121,7 +1121,7 @@ bool CZapit::StartPip(const t_channel_id channel_id, int pip)
 	if (!g_info.hw_caps->can_pip)
 		return false;
 
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	if (CNeutrinoApp::getInstance()->avinput_pip) {
 		StopPip(0);
 	}

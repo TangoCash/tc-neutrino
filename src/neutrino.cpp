@@ -159,9 +159,9 @@
 #include "gui/poweroff_menu.h"
 #include "gui/components/cc_item_progressbar.h"
 
-#include <hardware/audio.h>
-#include <hardware/ca.h>
-#include <hardware/video.h>
+#include <audio_hal.h>
+#include <ca_hal.h>
+#include <video_hal.h>
 #include <cs_api.h>
 #include <pwrmngr.h>
 
@@ -290,7 +290,7 @@ CNeutrinoApp::CNeutrinoApp()
 : configfile('\t')
 {
 	standby_pressed_at.tv_sec = 0;
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 	cCA *CA = NULL;
 	if (!CA)
 	{
@@ -333,7 +333,7 @@ CNeutrinoApp::CNeutrinoApp()
 	blank_screen		= false;
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	avinput_pip = false;
 #endif
 #endif
@@ -382,7 +382,7 @@ const lcd_setting_struct_t lcd_setting[SNeutrinoSettings::LCD_SETTING_COUNT] =
 	{"lcd_show_volume"      , DEFAULT_LCD_SHOW_VOLUME      },
 	{"lcd_autodimm"         , DEFAULT_LCD_AUTODIMM         },
 	{"lcd_deepbrightness"   , DEFAULT_VFD_STANDBYBRIGHTNESS }
-#if HAVE_LIBSTB_HAL
+#if !HAVE_CST_HARDWARE
 	,{ "lcd_epgmode"        , 0 /*DEFAULT_LCD_EPGMODE*/ }
 #endif
 };
@@ -3433,20 +3433,6 @@ TIMER_START();
 	bootstatus->step(50, "fast scan check");
 	CheckFastScan();
 
-	// dirty part of hw_caps - specify some details after zapit start
-	if (strcmp(g_info.hw_caps->boxname, "HD1") == 0)
-	{
-		// only SAT-HD1 has fan
-		if (!CFEManager::getInstance()->getFE(0)->hasSat())
-			g_info.hw_caps->has_fan = 0;
-	}
-	if (strcmp(g_info.hw_caps->boxname, "Neo") == 0)
-	{
-		// detecting Neo Twin by counting frontends
-		if (CFEManager::getInstance()->getFrontendCount() > 1)
-			strcpy(g_info.hw_caps->boxname, "Neo Twin");
-	}
-
 	bootstatus->step(55, "timerd");
 	//timer start
 	long timerd_signal = timer_wakeup;
@@ -4011,7 +3997,7 @@ void CNeutrinoApp::RealRun()
 						StartPip(CZapit::getInstance()->GetCurrentChannelID());
 				}
 			}
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 			else if ((msg == (neutrino_msg_t) g_settings.key_pip_close_avinput) && ((g_info.hw_caps->has_SCART_input) || (g_info.hw_caps->has_HDMI_input)) && g_info.hw_caps->can_pip) {
 				int boxmode = getBoxMode();
 				if (boxmode > -1 && boxmode != 12)
@@ -6108,7 +6094,7 @@ void CNeutrinoApp::AVInputMode(bool bOnOff)
 {
 	//printf( (bOnOff) ? "mode: avinput on\n" : "mode: avinput off\n" );
 
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	if (bOnOff) {
 		// AVInput AN
 		frameBuffer->useBackground(false);
@@ -6146,7 +6132,7 @@ void CNeutrinoApp::AVInputMode(bool bOnOff)
 	}
 #else
 	(void)bOnOff; // avoid compiler warning
-#endif // !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#endif // HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 }
 
 void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
@@ -6546,7 +6532,7 @@ void CNeutrinoApp::switchTvRadioMode(const int prev_mode)
 }
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 void CNeutrinoApp::StartAVInputPiP()
 {
 	if (!g_info.hw_caps->can_pip)
@@ -6660,7 +6646,7 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 	}
 
 #if ENABLE_PIP
-#if !HAVE_CST_HARDWARE && !HAVE_GENERIC_HARDWARE
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 	else if (actionKey=="avinput_pip") {
 		if (CZapit::getInstance()->GetPipChannelID())
 			CZapit::getInstance()->StopPip();
