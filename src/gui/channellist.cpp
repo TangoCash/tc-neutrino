@@ -2745,11 +2745,15 @@ void CChannelList::paint_events(CChannelEventList &evtlist)
 		evtlist.push_back(evt);
 	}
 
+	// The evo infoviewer shows the running event already: the list starts
+	// with the next one then
+	bool skip_current = g_settings.infobar_evo_infoviewer;
+
 	int i=1;
 	for (e=evtlist.begin(); e!=evtlist.end(); ++e )
 	{
-		//Remove events in the past
-		if ( (u_azeit > (e->startTime + e->duration)) && (!(e->eventID == 0)))
+		//Remove events in the past (and the running one, see above)
+		if ( (u_azeit > (e->startTime + e->duration) || (skip_current && u_azeit >= e->startTime)) && (!(e->eventID == 0)))
 		{
 			do
 			{
@@ -2758,7 +2762,7 @@ void CChannelList::paint_events(CChannelEventList &evtlist)
 				if (e == evtlist.end())
 					break;
 			}
-			while ( u_azeit > (e->startTime + e->duration));
+			while ( u_azeit > (e->startTime + e->duration) || (skip_current && u_azeit >= e->startTime));
 		}
 		if (e == evtlist.end())
 			break;
@@ -2769,7 +2773,7 @@ void CChannelList::paint_events(CChannelEventList &evtlist)
 			fb_pixel_t color = COL_MENUCONTENTDARK_TEXT;
 			if (e->eventID)
 			{
-				bool first = (i == 1);
+				bool first = (i == 1) && !skip_current;
 				if ((first && g_settings.theme.colored_events_channellist == 1 /* current */) || (!first && g_settings.theme.colored_events_channellist == 2 /* next */))
 					color = COL_COLORED_EVENTS_TEXT;
 				struct tm *tmStartZeit = localtime(&e->startTime);
