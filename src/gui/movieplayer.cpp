@@ -32,6 +32,12 @@
 #define __STDC_LIMIT_MACROS
 #endif
 
+#ifdef ENABLE_PYTHON
+/* Python.h before every standard header: it sets the feature macros those
+   are read under (see pyinstance_helpers.h). */
+#include <gui/python/pyinstance_helpers.h>
+#endif
+
 #include <stdint.h>
 #include <global.h>
 #include <neutrino.h>
@@ -68,7 +74,9 @@
 #include <eitd/edvbstring.h>
 #include <system/helpers.h>
 #include <system/helpers-json.h>
+#include <system/heldmessages.h>
 #include <coreapi/archive.h>
+#include <coreapi/channels.h>
 #include <coreapi/osd.h>
 #include <coreapi/playback.h>
 
@@ -100,7 +108,6 @@
 #include <system/stacktrace.h>
 
 extern "C" {
-#include <libavformat/avformat.h>
 #include <libavutil/common.h>
 #include <libavutil/error.h>
 }
@@ -1772,53 +1779,55 @@ void *CMoviePlayerGui::ShowStartHint(void *arg)
 {
 	set_threadname(__func__);
 	CMoviePlayerGui *caller = (CMoviePlayerGui *)arg;
-	CHintBox *hintbox = NULL;
-	if (!caller->pretty_name.empty()) {
-		hintbox = new CHintBox(LOCALE_MOVIEPLAYER_STARTING, caller->pretty_name.c_str(), 450, NEUTRINO_ICON_MOVIEPLAYER);
-		hintbox->paint();
-	}
-	while (caller->showStartingHint) {
-		neutrino_msg_t msg = 0;
-		neutrino_msg_data_t data = 0;
-		g_RCInput->getMsg(&msg, &data, 1);
-		const bool back_key = CNeutrinoApp::getInstance()->backKey(msg);
-		if (back_key || msg == CRCInput::RC_stop) {
-			if (back_key) {
-				// Home/Back is often bound to zaphistory; suppress the next list-open side effect.
-				CNeutrinoApp::getInstance()->allowChannelList(false);
-				g_RCInput->clearRCMsg();
+	auto waitWhileStarting = [caller]() {
+		while (caller->showStartingHint) {
+			neutrino_msg_t msg = 0;
+			neutrino_msg_data_t data = 0;
+			g_RCInput->getMsg(&msg, &data, 1);
+			const bool back_key = CNeutrinoApp::getInstance()->backKey(msg);
+			if (back_key || msg == CRCInput::RC_stop) {
+				if (back_key) {
+					// Home/Back is often bound to zaphistory; suppress the next list-open side effect.
+					CNeutrinoApp::getInstance()->allowChannelList(false);
+					g_RCInput->clearRCMsg();
+				}
+				mutex.lock();
+				if (caller->isWebChannel)
+					markWebtvAbortLocked(WEBTV_ABORT_USER_BACK_STOP);
+				if (caller->playback)
+					caller->playback->RequestAbort();
+				mutex.unlock();
 			}
-			mutex.lock();
-			if (caller->isWebChannel)
-				markWebtvAbortLocked(WEBTV_ABORT_USER_BACK_STOP);
-			if (caller->playback)
-				caller->playback->RequestAbort();
-			mutex.unlock();
-		}
 #if 0
-		else if (caller->isWebChannel) {
-			CNeutrinoApp::getInstance()->handleMsg(msg, data);
-		}
+			else if (caller->isWebChannel) {
+				CNeutrinoApp::getInstance()->handleMsg(msg, data);
+			}
 #endif
-		else if (caller->isWebChannel && ((msg == (neutrino_msg_t) g_settings.key_quickzap_up ) || (msg == (neutrino_msg_t) g_settings.key_quickzap_down))) {
-			mutex.lock();
-			markWebtvAbortLocked(WEBTV_ABORT_USER_QUICKZAP);
-			if (caller->playback)
-				caller->playback->RequestAbort();
-			mutex.unlock();
-			g_RCInput->postMsg(msg, data);
+			else if (caller->isWebChannel && ((msg == (neutrino_msg_t) g_settings.key_quickzap_up ) || (msg == (neutrino_msg_t) g_settings.key_quickzap_down))) {
+				mutex.lock();
+				markWebtvAbortLocked(WEBTV_ABORT_USER_QUICKZAP);
+				if (caller->playback)
+					caller->playback->RequestAbort();
+				mutex.unlock();
+				g_RCInput->postMsg(msg, data);
+			}
+			else if (msg != NeutrinoMessages::EVT_WEBTV_ZAP_COMPLETE && msg != CRCInput::RC_timeout && msg > CRCInput::RC_MaxRC) {
+				CNeutrinoApp::getInstance()->handleMsg(msg, data);
+			}
+			else if ((msg>= CRCInput::RC_WithData) && (msg< CRCInput::RC_WithData+ 0x10000000))
+				delete[] (unsigned char*) data;
 		}
-		else if (msg != NeutrinoMessages::EVT_WEBTV_ZAP_COMPLETE && msg != CRCInput::RC_timeout && msg > CRCInput::RC_MaxRC) {
-			CNeutrinoApp::getInstance()->handleMsg(msg, data);
-		}
-		else if ((msg>= CRCInput::RC_WithData) && (msg< CRCInput::RC_WithData+ 0x10000000))
-            delete[] (unsigned char*) data;
-
-	}
-	if (hintbox != NULL) {
-		hintbox->hide();
-		delete hintbox;
-	}
+	};
+	/* The hint lives on the stack, so it is taken down as the CHintBox it is:
+	   deleted through a pointer, the compiler guessed at the destructors of
+	   the classes derived from it and warned about bounds it never reaches. */
+	if (!caller->pretty_name.empty()) {
+		CHintBox hintbox(LOCALE_MOVIEPLAYER_STARTING, caller->pretty_name.c_str(), 450, NEUTRINO_ICON_MOVIEPLAYER);
+		hintbox.paint();
+		waitWhileStarting();
+		hintbox.hide();
+	} else
+		waitWhileStarting();
 	return NULL;
 }
 
@@ -2728,16 +2737,7 @@ bool CMoviePlayerGui::PlayBackgroundStart(const std::string &file, const std::st
 		return true;
 
 	if (g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_NEVER) {
-		int age = -1;
-		const char *ages[] = { "18+", "16+", "12+", "6+", "0+", NULL };
-		int agen[] = { 18, 16, 12, 6, 0 };
-		for (int i = 0; ages[i] && age < 0; i++) {
-			const char *n = name.c_str();
-			const char *h = n;
-			while ((age < 0) && (h = strstr(h, ages[i])))
-				if ((h == n) || !isdigit(*(h - 1)))
-					age = agen[i];
-		}
+		const int age = coreapi::channels::nameAge(name);
 		if (age > -1 && age >= g_settings.parentallock_lockage && g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_NEVER) {
 			zp = new CZapProtection(g_settings.parentallock_pincode, age);
 			bool unlocked = zp->check();
@@ -3261,44 +3261,12 @@ bool CMoviePlayerGui::PlayFileStart(void)
 			playback->SetSpeed(1);
 		}
 	}
-	/* A UPnP stream without a picture, web radio through xupnpd, left on
-	   the video plane whatever the decoder had: the UPnP browser's background
-	   or nothing, depending on what played before. Show the background, as
-	   the browser does; a stream with a picture covers it. */
-	if (res && isUPNP && !hasVideoStream())
-		frameBuffer->showFrame("mp3.jpg");
-
 	getCurrentAudioName(is_file_player, currentaudioname);
 	if (is_file_player)
 		selectAutoLang();
 
 	enableOsdElements(MUTE);
 	return res;
-}
-
-bool CMoviePlayerGui::hasVideoStream()
-{
-	bool video = true; /* unknown: as if there were one, so nothing changes */
-	mutex.lock();
-	AVFormatContext *avfc = playback ? playback->GetAVFormatContext() : NULL;
-	if (avfc && avfc->nb_streams > 0 && avfc->streams) {
-		video = false;
-		for (unsigned i = 0; i < avfc->nb_streams; i++) {
-			AVStream *st = avfc->streams[i];
-			if (!st || (st->disposition & AV_DISPOSITION_ATTACHED_PIC))
-				continue;
-#if (LIBAVFORMAT_VERSION_MAJOR > 57) || ((LIBAVFORMAT_VERSION_MAJOR == 57) && (LIBAVFORMAT_VERSION_MINOR > 32))
-			if (st->codecpar && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
-#else
-			if (st->codec && st->codec->codec_type == AVMEDIA_TYPE_VIDEO)
-#endif
-				video = true;
-		}
-	}
-	if (avfc)
-		playback->ReleaseAVFormatContext();
-	mutex.unlock();
-	return video;
 }
 
 bool CMoviePlayerGui::SetPosition(int pos, bool absolute)
@@ -3423,6 +3391,10 @@ void CMoviePlayerGui::PlayFileLoop(void)
 		neutrino_msg_t msg = 0;
 		neutrino_msg_data_t data = 0;
 		g_RCInput->getMsg(&msg, &data, 10);	// 1 secs..
+		/* set when the file ends in this pass: the message read above is
+		   handled only if it is one the bouquet editors hold, and the loop
+		   ends after it */
+		bool file_ended = false;
 
 		// handle CRCInput::RC_playpause key
 		bool handle_key_play = true;
@@ -3514,7 +3486,7 @@ void CMoviePlayerGui::PlayFileLoop(void)
 					}else{
 						if (++eof2 > 12) {
 							at_eof = true;
-							break;
+							file_ended = true;
 						}
 					}
 				}
@@ -3527,7 +3499,7 @@ void CMoviePlayerGui::PlayFileLoop(void)
 					int delay = (filelist_it != filelist.end() || repeat_mode != REPEAT_OFF) ? 5 : 10;
 					if (++eof > delay) {
 						at_eof = true;
-						break;
+						file_ended = true;
 					}
 				}
 				else
@@ -3538,14 +3510,34 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			else
 			{
 				at_eof = true;
-				break;
+				file_ended = true;
 			}
 #endif
-			handleMovieBrowser(0, position);
-			if (playstate == CMoviePlayerGui::STOPPED)
-				at_eof = true;
+			if (!file_ended) {
+				handleMovieBrowser(0, position);
+				if (playstate == CMoviePlayerGui::STOPPED)
+					at_eof = true;
 
-			FileTimeOSD->update(position, duration);
+				FileTimeOSD->update(position, duration);
+			}
+		}
+		/* pzapit's switch of the video system or of the OSD comes only once:
+		   it goes back to the queue for whoever reads after the playback */
+		if (file_ended && (msg == NeutrinoMessages::EVT_SET_VIDEO_SYSTEM || msg == NeutrinoMessages::EVT_SET_OSD_RES)) {
+			g_RCInput->postMsg(msg, data);
+			msg = CRCInput::RC_timeout;
+		}
+		/* Once the file has ended, only a message that ends what the box
+		   shows or runs something in its place is still handled, as the
+		   bouquet editors hold such messages and hand them back when they
+		   close. Any other is dropped, a payload from RC_WithData up to
+		   RC_WithDataEnd released with it: keys were meant for the
+		   playback, and what the rest would start here, a screen saver or
+		   a question, would outlast it. */
+		if (file_ended && !CHeldMessages::toHold(msg, data)) {
+			if (msg >= CRCInput::RC_WithData && msg < CRCInput::RC_WithDataEnd)
+				delete[] (unsigned char *) data;
+			break;
 		}
 		showSubtitle(0);
 
@@ -3891,6 +3883,14 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				update_lcd = true;
 				clearSubtitle();
 			}
+		}
+		/* A file that has ended has no position left to report. The play
+		   list and repeat end with the message handled above, so that what
+		   it posts, a choice in the power menu for instance, is read after
+		   the playback and not while the next file starts. */
+		if (file_ended) {
+			ClearQueue();
+			break;
 		}
 		if (msg < CRCInput::RC_MaxRC)
 			lastmsg = msg;

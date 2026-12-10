@@ -161,6 +161,18 @@ struct ChannelSource
 
 	   Internal when there is no channel stack to wait on. */
 	virtual Status awaitCommands() = 0;
+
+	/* The same wait for a writer that holds the box out until the daemon is through
+	   with what it sent: asked again after an answer that did not come, until one
+	   comes, since a command queued behind a reload has not even started and nothing
+	   else can tell when it is done. Ok as well once nobody listens at the daemon's
+	   socket any more. On a connection of its own, so the screen's calls to the
+	   daemon do not queue behind it, and each question with a bound of its own, so
+	   that the program closing is seen within seconds; for that the calling thread
+	   sets no CBasicClient::Deadline around it, which would cut every question short
+	   once it ran out. Internal only once the program is closing
+	   (editgate::closing). */
+	virtual Status settleCommands() = 0;
 };
 
 ChannelSource &channelSource();
@@ -557,8 +569,12 @@ enum class BoxEvent
 	Shutdown,
 	Reboot,
 	Restart,
+	/* The old web pages' hint and message box, whose text the loop reads the old
+	   way (osd::oldPagesMessage), and a message from the API, shown as written
+	   (osd::message). */
 	Hint,
 	Message,
+	ApiMessage,
 	SetVolume,
 	SetMute,
 	LockRemote,
@@ -800,9 +816,17 @@ struct PluginSource
 	   not a call: this answers out of the list the screens are drawing from,
 	   and rebuilding it under them from whatever thread asked is a race. */
 	virtual Status list(PluginList &out) const = 0;
+
+	/* Whether a plugin the box started has not returned yet. The box starts no
+	   second one meanwhile, so a caller can be told so rather than be told its
+	   start was taken. A source that cannot say answers false, which is all
+	   anybody could learn before it could. */
+	virtual bool busy() const { return false; }
 };
 
 PluginSource &pluginSource();
+// Whether one is installed, asked without ending the process, as for the system source.
+bool pluginSourceInstalled();
 void setPluginSource(PluginSource *s);
 
 // Binds the accessor above to whatever holds the plugins the box found.
@@ -816,6 +840,7 @@ void installRealPluginSource();
    Ok and an empty list is a box carrying no plugins. Anything else says the
    list could not be reached at all. */
 Status boxPlugins(PluginList &out);
+bool boxPluginRunning();
 
 
 /* The picture a channel is shown with, which is a file found under a name

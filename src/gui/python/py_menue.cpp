@@ -136,7 +136,7 @@ void CPyMenu::setMaskedRow(CMenuTarget *target, CMenuForwarder *row)
 CChangeObserver *CPyMenu::observer(const ScriptMenuItemParams &pars)
 {
 	const py_item_params &pp = (const py_item_params &)pars;
-	CPyMenuObserver *observ = new CPyMenuObserver(pp.action, pars.id);
+	CPyMenuObserver *observ = new CPyMenuObserver(pp.action, pars.id, pp.item);
 	observers.push_back(observ);
 	return observ;
 }
@@ -225,6 +225,7 @@ int CPyMenuTarget::callScript(PyObject *value)
 	if (action == NULL || action == Py_None)
 		return res;
 
+	CPyRemoteLetGo letgo;
 	PyGILState_STATE gstate = PyGILState_Ensure();
 
 	PyObject *id_obj = PyUnicode_FromString(id.c_str());
@@ -262,7 +263,7 @@ int CPyMenuTarget::callScript(PyObject *value)
 		}
 
 		fprintf(stderr, "[CPyMenuTarget::%s] error in script: %s\n", __func__, what.c_str());
-		DisplayErrorMessage(what.c_str(), "Python Script Error:");
+		pyShowError(what.c_str(), "Python Script Error:");
 
 		Py_XDECREF(type);
 		Py_XDECREF(val);
@@ -332,17 +333,37 @@ int CPyMenuFilebrowser::exec(CMenuTarget * /*parent*/, const std::string & /*act
 	return res;
 }
 
-/* What a script's callable is told when a chooser changes. */
-bool CPyMenuObserver::changeNotify(const std::string &optionName, void *data)
+/* What a script's callable is told when a chooser changes: the text of the
+ * option now chosen, the number a numeric now shows, and the text a string
+ * now shows, as the Lua binding is told. A chooser and a numeric hand their
+ * int to the observer, so their text is read from the item. */
+bool CPyMenuObserver::notify(void *data)
 {
 	if (action == NULL || action == Py_None)
 		return false;
 
-	const char *optionValue = (const char *)data;
+	std::string value;
+	if (item != NULL && item->type == "chooser")
+	{
+		/* An option without a text has no name for the widget to hand
+		 * on, and the Lua binding is not told of it either; a value that
+		 * is none of the options has no text to tell. */
+		size_t i = 0;
+		while (i < item->options.size() && item->options[i].first != item->int_val)
+			i++;
+		if (i == item->options.size() || item->options[i].second.empty())
+			return false;
+		value = item->options[i].second;
+	}
+	else if (item != NULL && item->type == "numeric")
+		value = to_string(item->int_val);
+	else if (data != NULL)
+		value = (const char *)data;
 
+	CPyRemoteLetGo letgo;
 	PyGILState_STATE gstate = PyGILState_Ensure();
 	PyObject *id_obj = PyUnicode_FromString(id.c_str());
-	PyObject *val_obj = PyUnicode_FromString(optionValue != NULL ? optionValue : "");
+	PyObject *val_obj = PyUnicode_FromString(value.c_str());
 	PyObject *result = NULL;
 	if (id_obj != NULL && val_obj != NULL)
 		result = PyObject_CallFunctionObjArgs(action, id_obj, val_obj, NULL);
@@ -379,7 +400,7 @@ bool CPyMenuObserver::changeNotify(const std::string &optionName, void *data)
 				PyErr_Clear();
 		}
 		fprintf(stderr, "[CPyMenuObserver::%s] error in script: %s\n", __func__, what.c_str());
-		DisplayErrorMessage(what.c_str(), "Python Script Error:");
+		pyShowError(what.c_str(), "Python Script Error:");
 		Py_XDECREF(type);
 		Py_XDECREF(val);
 		Py_XDECREF(tb);
@@ -388,7 +409,6 @@ bool CPyMenuObserver::changeNotify(const std::string &optionName, void *data)
 	Py_XDECREF(val_obj);
 	PyGILState_Release(gstate);
 
-	(void)optionName;
 	return repaint;
 }
 
@@ -554,6 +574,7 @@ PyObject *CPythonInstMenu::MenuAddItem(PyObject *self, PyObject *args, PyObject 
 			}
 		}
 
+		pars.item = b;
 		mi = D->makeRow(b, pars, D);
 		row_id = D->addRow(b, mi, pars);
 	}
@@ -574,10 +595,15 @@ PyObject *CPythonInstMenu::MenuExec(PyObject *self, PyObject * /*args*/, PyObjec
 		return NULL;
 	}
 
-	ScriptUi::open();
-	D->m->exec(NULL, "");
-	D->m->hide();
-	ScriptUi::close();
+	{
+		/* the menu reads the keys; it keeps the interpreter, so no other
+		 * thread of the script draws while it is shown */
+		CPyRemote remote;
+		ScriptUi::open();
+		D->m->exec(NULL, "");
+		D->m->hide();
+		ScriptUi::close();
+	}
 
 	Py_RETURN_NONE;
 }

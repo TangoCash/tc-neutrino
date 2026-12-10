@@ -237,20 +237,28 @@ static void addPythonCompatPaths(void)
 /* sys.argv of the script, which is where a Python script reads what a Lua
  * script reads out of 'arg': the script itself first, then the arguments.
  * The argument "DisableAbort" is taken out of the list and read as the
- * switch it is, as the Lua bindings read it. */
-static void setScriptArgs(const char *fileName, std::vector<std::string> *argv)
+ * switch it is, as the Lua bindings read it: the answer says whether it was
+ * given. */
+static bool setScriptArgs(const char *fileName, std::vector<std::string> *argv)
 {
+	bool disable_abort = false;
+	if (argv != NULL) {
+		for (std::vector<std::string>::iterator it = argv->begin(); it != argv->end(); ++it)
+			if (!it->compare("DisableAbort"))
+				disable_abort = true;
+	}
+
 	PyObject *sys = PyImport_ImportModule("sys");
 	if (sys == NULL) {
 		PyErr_Clear();
-		return;
+		return disable_abort;
 	}
 
 	PyObject *list = PyList_New(0);
 	if (list == NULL) {
 		PyErr_Clear();
 		Py_DECREF(sys);
-		return;
+		return disable_abort;
 	}
 
 	PyObject *name = PyUnicode_FromString(fileName);
@@ -280,6 +288,7 @@ static void setScriptArgs(const char *fileName, std::vector<std::string> *argv)
 		PyErr_Clear();
 	Py_DECREF(list);
 	Py_DECREF(sys);
+	return disable_abort;
 }
 
 /* Says what went wrong the way the Lua bindings say it, and answers the
@@ -320,7 +329,7 @@ static std::string reportScriptError(std::string *error_string)
 		if (PyErr_Occurred())
 			PyErr_Clear();
 	}
-	DisplayErrorMessage(msg.c_str(), "Python Script Error:");
+	pyShowError(msg.c_str(), "Python Script Error:");
 	if (error_string != NULL)
 		*error_string = msg;
 
@@ -362,7 +371,7 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 	if (fp == NULL) {
 		std::string msg = "Can't load file: " + std::string(strerror(errno));
 		fprintf(stderr, "[CPythonInstance::%s] Can't load file: %s\n", __func__, msg.c_str());
-		DisplayErrorMessage(msg.c_str(), "Python Script Error:");
+		pyShowError(msg.c_str(), "Python Script Error:");
 		if (error_string != NULL)
 			*error_string = msg;
 		return;
@@ -384,6 +393,11 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 	 * import ..." has something to import. */
 	if (neutrino_module == NULL)
 		neutrino_module = buildModule();
+	else
+		/* The colours of the theme and the screen settings may have
+		 * changed since the module was made: its tables are filled again
+		 * for every script, as the Lua binding fills its own. */
+		setPythonVariables(neutrino_module);
 
 	/* The namespace this instance runs scripts in, where a Lua state is
 	 * the namespace a Lua script runs in. */
@@ -391,7 +405,10 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 	setGlobalString(globals, "__name__", "__main__");
 	if (PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()) < 0)
 		PyErr_Clear();
-	setScriptArgs(fileName, argv);
+	/* DisableAbort is true while the script may be aborted, as in the Lua
+	 * bindings. */
+	if (setScriptArgs(fileName, argv))
+		DisableAbort = false;
 	addPythonCompatPaths();
 
 	/* The thread the script runs on, so that abortScript() can raise in
@@ -410,6 +427,7 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 			PyErr_Clear();
 	}
 
+	CPythonInstVideo::scriptBegins();
 	PyObject *res = PyRun_FileExFlags(fp, fileName, Py_file_input, globals, globals, 1, NULL);
 
 	pthread_mutex_lock(&running_mutex);
@@ -444,10 +462,10 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 	}
 
 	/* The same recovery the Lua bindings do around a script that failed
-	 * or that took the screen. What they add where the video is blank,
-	 * the rezap of the channel, belongs to the video binding and comes
-	 * with it. */
-	ScriptVideo::restoreAfterScript();
+	 * or that took the screen, unless a play still runs. What they add
+	 * where the video is blank, the rezap of the channel, belongs to the
+	 * video binding and comes with it. */
+	CPythonInstVideo::scriptEnds();
 
 	PyGILState_Release(gstate);
 }

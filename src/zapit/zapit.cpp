@@ -1649,24 +1649,26 @@ bool CZapit::PrepareChannels()
 {
 	current_channel = 0;
 
-	g_bouquetManager->empty = true;
-	if (!CServiceManager::getInstance()->LoadServices(false, &forgetBorrowedChannels)){
-		g_bouquetManager->empty = false;
+	CBouquetManager::Rebuild rebuild(g_bouquetManager);
+	if (!CServiceManager::getInstance()->LoadServices(false, &forgetBorrowedChannels))
 		return false;
-	}
 	INFO("LoadServices: success");
 
 	/* LoadServices above has destroyed every CZapitChannel, and emptied the
-	   lists that borrow from them before it did. The application's lists are
-	   only rebuilt once the main loop gets to EVT_SERVICES_CHANGED; a
-	   channelsInit() still running on the main loop from an earlier reload
-	   takes no lock, so channels it read from the bouquets or the map before
-	   the reload freed them may have gone into the lists since. They are
-	   emptied once more here rather than left with whatever that took. */
+	   lists that borrow from them before it did. The application builds its
+	   lists anew in channelsInit(), which its main loop runs for a services
+	   or a bouquets event; not every caller of this sends one. This empties
+	   them once more, as a snapshot: it clears what they hold at this
+	   moment and does not keep them empty. A channelsInit() on the main
+	   loop reads under the channel lock, which LoadServices held while it
+	   emptied the lists and freed the channels, so it cannot have put a
+	   freed channel into them; but it may publish new lists before
+	   loadBouquets() below, and their bouquets then borrow the ones
+	   loadBouquets() frees. */
 	CNeutrinoApp::getInstance()->invalidateChannelLists();
 
 	g_bouquetManager->loadBouquets();
-	g_bouquetManager->empty = false;
+	rebuild.end();
 	/* save if services changed (update from sdt, etc) */
 	CServiceManager::getInstance()->SaveServices(true, true);
 	return true;
@@ -1983,6 +1985,7 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 			PrepareChannels();
 			list_changed = 0;
 		} else {
+			CBouquetManager::Rebuild rebuild(g_bouquetManager);
 			g_bouquetManager->clearAll();
 			g_bouquetManager->loadBouquets();
 		}
@@ -2363,10 +2366,8 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 	case CZapitMessages::CMD_SET_VIDEO_SYSTEM: {
 		CZapitMessages::commandInt msg;
 		CBasicServer::receive_data(connfd, &msg, sizeof(msg));
-		COsdHelpers::getInstance()->setVideoSystem(msg.val);
-		COsdHelpers::getInstance()->changeOsdResolution(0, true);
-		CNeutrinoApp::getInstance()->g_settings_video_Mode(msg.val);
-		coreapi::forgetSentVideo(coreapi::VideoSent::System);
+		/* the switch makes the OSD and the fonts anew: the GUI's work */
+		CNeutrinoApp::postToScreens(NeutrinoMessages::EVT_SET_VIDEO_SYSTEM, (neutrino_msg_data_t) msg.val);
 		break;
 	}
 #if 0
@@ -2462,7 +2463,8 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 		CZapitMessages::commandInt msg;
 		CBasicServer::receive_data(connfd, &msg, sizeof(msg));
 		mosd=(int) msg.val;
-		COsdHelpers::getInstance()->changeOsdResolution(mosd);
+		/* the switch makes the OSD and the fonts anew: the GUI's work */
+		CNeutrinoApp::postToScreens(NeutrinoMessages::EVT_SET_OSD_RES, (neutrino_msg_data_t) mosd);
 		break;
 	}
 

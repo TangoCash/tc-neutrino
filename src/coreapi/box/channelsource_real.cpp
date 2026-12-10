@@ -19,14 +19,17 @@
  */
 
 #include "coreapi/base/deps.h"
+#include "coreapi/base/editgate.h"
 
 #include "coreapi/bouquetorder.h"
 #include "channelstreams_internal.h"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include <time.h>
+#include <unistd.h>
 
 #include <connection/basicclient.h>
 #include <eitd/sectionsd.h>
@@ -46,6 +49,9 @@ namespace coreapi
 
 namespace
 {
+
+// How long one question of settleCommands waits for its answer.
+const unsigned SETTLE_QUESTION_MS = 2000;
 
 void fill(CZapitChannel &src, ChannelInfo &dst)
 {
@@ -327,6 +333,13 @@ class RealChannelSource : public ChannelSource
 			if (!g_bouquetManager)
 				return Status::Internal;
 			CServiceManager::ChannelGuard guard;
+			/* The box rebuilds the list on threads of its own and without the lock of
+			   the layer above: under a rebuild the bouquets hold no channels for a while,
+			   or only the provider ones are back, and a position found then names
+			   another bouquet once it is through. Every change and every check before
+			   one finds its bouquet here first, so each is refused while one runs. */
+			if (g_bouquetManager->rebuilding())
+				return Status::Internal;
 			for (size_t i = 0; i < g_bouquetManager->Bouquets.size(); i++)
 			{
 				const CZapitBouquet *b = g_bouquetManager->Bouquets[i];
@@ -531,6 +544,33 @@ class RealChannelSource : public ChannelSource
 				return Status::Internal;
 			(void) g_Zapit->getMode();
 			return Status::Ok;
+		}
+
+		/* A client of its own: the screen's calls to the daemon share one lock on
+		   g_Zapit, and a writer waiting on it for a minute would hold them all up.
+		   The daemon still answers it only after every command sent before, by
+		   anyone, which is the point of asking. */
+		Status settleCommands()
+		{
+			const bool settled = coreapi::editgate::settleWith(
+				[]() {
+					/* A busy daemon takes the question up only after what is
+					   in front of it. Asked anew after the bound rather than
+					   waited for through the transport's minute, so that the
+					   program closing is seen in between; on a client of its
+					   own, whose lock no other writer waits for. */
+					CBasicClient::Deadline bound(SETTLE_QUESTION_MS);
+					CZapitClient settler;
+					bool gone = false;
+					if (settler.awaitCommands(gone))
+						return coreapi::editgate::Attempt::Answered;
+					if (gone)
+						return coreapi::editgate::Attempt::Gone;
+					printf("[coreapi] the channel daemon did not confirm the commands sent to it, asking again\n");
+					return coreapi::editgate::Attempt::NoAnswer;
+				},
+				[]() { sleep(1); });
+			return settled ? Status::Ok : Status::Internal;
 		}
 };
 

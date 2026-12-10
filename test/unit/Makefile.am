@@ -42,6 +42,7 @@ AM_CPPFLAGS = \
 	-DCOREAPI_PHASE_SEAMS_FILE='"$(srcdir)/scan/apply-phase-seams.txt"' \
 	-DNI_WEB_OLD_CONF='"$(top_srcdir)/src/httpd/nhttpd.conf.in"' \
 	-DNI_WEB_PAGE_DIR='"$(top_srcdir)/data/ni-web"' \
+	-DCOREAPI_LANGUAGE_TABLE='"$(top_srcdir)/data/iso-codes/iso-639.tab"' \
 	-DNI_WEB_OPENAPI_DUMP='"$(abs_builddir)/openapi.json"' \
 	@MHD_CFLAGS@ \
 	@HWLIB_CFLAGS@
@@ -145,8 +146,12 @@ coreapi_tests_SOURCES = \
 	coreapi/test_archive.cpp \
 	coreapi/test_playback.cpp \
 	coreapi/test_result.cpp \
+	coreapi/test_editgate.cpp \
 	lib/connection/test_basicclient.cpp \
+	lib/libconfigfile/test_configfile.cpp \
 	lib/libnet/test_defaultroute.cpp \
+	lib/libmd5sum/test_md5.cpp \
+	lib/sectionsdclient/test_channelevent.cpp \
 	coreapi/test_channelsource.cpp \
 	zapit/test_zapitchannel_copy.cpp \
 	coreapi/test_channelstreams.cpp \
@@ -155,8 +160,12 @@ coreapi_tests_SOURCES = \
 	zapit/test_unicable_check.cpp \
 	zapit/test_zapitclient_getpids.cpp \
 	zapit/test_zapitclient_bouquetwrite.cpp \
+	zapit/test_zapitclient_await.cpp \
 	system/test_atomicfile.cpp \
+	system/test_heldmessages.cpp \
+	system/test_name_ending.cpp \
 	driver/test_postmsg.cpp \
+	driver/test_eventframe.cpp \
 	driver/test_tsaudiotype.cpp \
 	driver/test_streamformat.cpp \
 	coreapi/test_eventbus.cpp \
@@ -184,6 +193,7 @@ coreapi_tests_SOURCES = \
 	coreapi/test_storagedisks.cpp \
 	coreapi/test_shelltable.cpp \
 	coreapi/test_daemons.cpp \
+	coreapi/test_hbbtv.cpp \
 	coreapi/test_update.cpp \
 	coreapi/test_settingssource.cpp \
 	coreapi/test_settings.cpp \
@@ -230,7 +240,6 @@ coreapi_tests_SOURCES = \
 	httpd/compat/test_compat_serializer.cpp \
 	httpd/compat/test_compat_query.cpp \
 	httpd/compat/test_compat_hook.cpp \
-	httpd/compat/test_compat_legacyconfig.cpp \
 	httpd/compat/test_compat_mount.cpp \
 	httpd/compat/test_compat_levels.cpp \
 	httpd/compat/test_compat_usage.cpp \
@@ -240,6 +249,7 @@ coreapi_tests_SOURCES = \
 	coreapi/test_requesthost.cpp \
 	httpd/test_xmltv.cpp \
 	coreapi/test_logos.cpp \
+	coreapi/test_picturestart.cpp \
 	coreapi/test_channelreload.cpp \
 	coreapi/test_rawconfig.cpp \
 	coreapi/test_infoicons.cpp \
@@ -378,6 +388,18 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/phaseenv.h support/phasef
 	scan/check-legacybridge-order.sh scan/check-legacy-levels.sh \
 	scan/check-server-credentials.sh scan/check-legacy-bodygate.sh \
 	scan/check-channellist-invalidation.sh \
+	scan/check-lock-counts-rebuilt.sh \
+	scan/check-webtv-age.sh \
+	scan/check-parental-ui.sh \
+	scan/check-version-answers.sh \
+	scan/check-list-reader-threads.sh scan/block.awk \
+	scan/check-bedit-leave.sh \
+	scan/check-wire-arms-top-level.sh \
+	scan/check-script-menu-params.sh \
+	scan/check-channelsinit-hold.sh \
+	scan/assigned-lists.awk \
+	scan/check-web-channel-lists.sh \
+	scan/check-timerd-receive-checked.sh \
 	scan/check-bouquet-rename.sh scan/check-zapit-write-checked.sh \
 	scan/check-locale-catalog.sh \
 	scan/check-python-module-surface.sh scan/fixtures/python-import-unknown.py \
@@ -521,6 +543,17 @@ openapi.json: FORCE
 	@$(MAKE) $(AM_MAKEFLAGS) -C $(top_builddir)/src/httpd openapi.json >/dev/null
 	@cp -f $(top_builddir)/src/httpd/openapi.json $@.tmp && mv -f $@.tmp $@ || { rm -f $@.tmp $@; exit 1; }
 
+# The program's objects among the cases' inputs are made by the directory
+# that builds the program, with the program's flags. Left to make's built-in
+# rule, one whose source changed would be compiled here, with the flags of the
+# cases and their include paths, and the program would link that object too.
+# The source as a prerequisite keeps the rule to objects that have one, so
+# make finds no way through it to an archive.
+$(top_builddir)/src/%.o: $(top_srcdir)/src/%.cpp FORCE
+	@$(MAKE) $(AM_MAKEFLAGS) -C $(@D) $(@F)
+$(top_builddir)/src/%.o: $(top_srcdir)/src/%.c FORCE
+	@$(MAKE) $(AM_MAKEFLAGS) -C $(@D) $(@F)
+
 FORCE:
 .PHONY: FORCE
 
@@ -566,6 +599,17 @@ SCAN_CHECKS = \
 	scan-locale-fixed-text \
 	scan-callback-boundary \
 	scan-channellist-invalidation \
+	scan-lock-counts-rebuilt \
+	scan-webtv-age \
+	scan-parental-ui \
+	scan-version-answers \
+	scan-list-reader-threads \
+	scan-bedit-leave \
+	scan-wire-arms-top-level \
+	scan-script-menu-params \
+	scan-channelsinit-hold \
+	scan-web-channel-lists \
+	scan-timerd-receive-checked \
 	scan-bouquet-rename \
 	scan-zapit-write-checked \
 	scan-bouquet-save-atomic \
@@ -757,6 +801,39 @@ scan-callback-boundary:
 
 scan-channellist-invalidation:
 	@$(SHELL) $(srcdir)/scan/check-channellist-invalidation.sh $(top_srcdir)
+
+scan-lock-counts-rebuilt:
+	@$(SHELL) $(srcdir)/scan/check-lock-counts-rebuilt.sh $(top_srcdir)
+
+scan-webtv-age:
+	@$(SHELL) $(srcdir)/scan/check-webtv-age.sh $(top_srcdir)
+
+scan-parental-ui:
+	@$(SHELL) $(srcdir)/scan/check-parental-ui.sh $(top_srcdir)
+
+scan-version-answers:
+	@$(SHELL) $(srcdir)/scan/check-version-answers.sh $(top_srcdir)
+
+scan-list-reader-threads:
+	@$(SHELL) $(srcdir)/scan/check-list-reader-threads.sh $(top_srcdir)
+
+scan-bedit-leave:
+	@$(SHELL) $(srcdir)/scan/check-bedit-leave.sh $(top_srcdir)
+
+scan-wire-arms-top-level:
+	@$(SHELL) $(srcdir)/scan/check-wire-arms-top-level.sh $(top_srcdir)
+
+scan-script-menu-params:
+	@$(SHELL) $(srcdir)/scan/check-script-menu-params.sh $(top_srcdir)
+
+scan-channelsinit-hold:
+	@$(SHELL) $(srcdir)/scan/check-channelsinit-hold.sh $(top_srcdir)
+
+scan-web-channel-lists:
+	@$(SHELL) $(srcdir)/scan/check-web-channel-lists.sh $(top_srcdir)
+
+scan-timerd-receive-checked:
+	@$(SHELL) $(srcdir)/scan/check-timerd-receive-checked.sh $(top_srcdir)
 
 scan-bouquet-rename:
 	@$(SHELL) $(srcdir)/scan/check-bouquet-rename.sh $(top_srcdir)

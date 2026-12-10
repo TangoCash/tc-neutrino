@@ -972,22 +972,18 @@ void cGLCD::Run(void)
 					static uint32_t *fbp = fb->getFrameBufferPointer();
 					int lcd_width = bitmap->Width();
 					int lcd_height = bitmap->Height();
+					/* An OSD in which nothing shows counts as drawn: the bitmap
+					   is black by then, and the display must not keep what it
+					   showed before. */
 #if BOXMODEL_VUSOLO4K || BOXMODEL_VUDUO4K || BOXMODEL_VUDUO4KSE || BOXMODEL_VUULTIMO4K || BOXMODEL_VUUNO4KSE
 					unsigned int fb_stride = fb->getStride() / 4;
-					if (!showImage(fbp, fb_stride, fb_height, 0, 0, lcd_width, lcd_height, false, false))
-					{
+					showImage(fbp, fb_stride, fb_height, 0, 0, lcd_width, lcd_height, false, false);
 #else
 					static int fb_width = fb->getScreenWidth(true);
-					if (!showImage(fbp, fb_width, fb_height, 0, 0, lcd_width, lcd_height, false, true))
-					{
+					showImage(fbp, fb_width, fb_height, 0, 0, lcd_width, lcd_height, false, true);
 #endif
-						usleep(500000);
-					}
-					else
-					{
-						lcd->SetScreen(bitmap->Data(), lcd_width, lcd_height);
-						lcd->Refresh(false);
-					}
+					lcd->SetScreen(bitmap->Data(), lcd_width, lcd_height);
+					lcd->Refresh(false);
 				}
 				else
 					usleep(100000);
@@ -1175,18 +1171,23 @@ void cGLCD::Run(void)
 			}
 			else
 			{
-				CChannelList *channelList = CNeutrinoApp::getInstance()->channelList;
-				if (!channelList)
+				t_channel_id new_channel_id, new_epg_id;
+				int number;
+				if (!CNeutrinoApp::getInstance()->copyActiveChannel(new_channel_id, new_epg_id, number))
 					continue;
-				t_channel_id new_channel_id = channelList->getActiveChannel_ChannelID();
 				if (!new_channel_id)
 					continue;
 
 				if ((new_channel_id != channel_id))
 				{
-					Channel = channelList->getActiveChannelName();
+					/* the name only for a new channel, as the list editors
+					   rename a channel without the lock */
+					std::string name;
+					if (!CNeutrinoApp::getInstance()->copyActiveChannel(new_channel_id, new_epg_id, number, &name) || !new_channel_id)
+						continue;
+					Channel = name;
 					ChannelWidth = font_channel.Width(Channel);
-					epg_id = channelList->getActiveChannel()->getEpgID();
+					epg_id = new_epg_id;
 					Epg = "";
 					EpgWidth = 0;
 					Scale = 0;

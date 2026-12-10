@@ -231,17 +231,23 @@ bouqueteditor.delete_question Soll der Kanal aus diesem Bouquet gelöscht werden
 bouqueteditor.discardingchanges Änderungen werden verworfen. Bitte warten ...
 bouqueteditor.hide Verstecken
 bouqueteditor.lock Sperren
+bouqueteditor.lock_bouquet Bouquet sperren
+bouqueteditor.lock_channel Sender sperren
 bouqueteditor.move Bewegen
 bouqueteditor.move_to Bewegen zu
 bouqueteditor.name Bouquet-Verwaltung
+bouqueteditor.network_busy Die Bouquets werden gerade über das Netzwerk geändert oder neu geladen. Bitte gleich noch einmal versuchen.
 bouqueteditor.newbouquetname Neuer Name
 bouqueteditor.rename Umbenennen
 bouqueteditor.return Fertig
 bouqueteditor.savechanges? Sollen die Änderungen gespeichert werden?
 bouqueteditor.savefailed Die Änderungen konnten nicht gespeichert werden.
 bouqueteditor.savingchanges Änderungen werden gespeichert. Bitte warten ...
+bouqueteditor.show Anzeigen
 bouqueteditor.switch Kanal aufnehmen/entfernen
 bouqueteditor.switchmode TV/Radio
+bouqueteditor.unlock_bouquet Bouquet entsperren
+bouqueteditor.unlock_channel Sender entsperren
 bouquetlist.head Bouquets
 bouquetname.hdtv HD-Kanäle
 bouquetname.new Neue Kanäle
@@ -1735,10 +1741,12 @@ menu.hint_osd_preset Wählen Sie zwischen Bildschirm 1 und 2 für unterschiedlic
 menu.hint_osd_resolution Wählen Sie eine OSD-Auflösung
 menu.hint_osd_timing OSD-Element nach Zeitvorgabe oder manuell ein- oder ausblenden.
 menu.hint_other_fonts Ändern Sie andere Schriftgrößen
+menu.hint_parentallock_bouquetmode Nicht gesperrt: Eine Sperre an Sender oder Bouquet sperrt. Gesperrt: Alles ist gesperrt, eine Sperre gibt frei. Umstellen kehrt alle Sperren um
 menu.hint_parentallock_changepin Geben Sie den 4-stelligen PIN-Code ein, der dann ggf. abgefragt wird
-menu.hint_parentallock_lockage Legen Sie fest, bei welcher Altersklasse die Abfrage der PIN erfolgt
+menu.hint_parentallock_lockage Alter, ab dem eine Sendung nach der PIN fragt. Gilt bei 'Bei gesendeter Vorsperre' und für Web-Sender mit einem Alter im Namen, etwa '18+'
 menu.hint_parentallock_menu Menüs mit PIN Code sichern
-menu.hint_parentallock_prompt Legen Sie fest, wann die Eingabe einer PIN erfolgen soll
+menu.hint_parentallock_prompt Nie: keine Abfrage. Vorgesperrt: PIN beim Umschalten auf gesperrte Sender, in jeder Liste. Gesendete Vorsperre: Die Altersfreigabe der Sendung entscheidet, ohne sie die Sperre
+menu.hint_parentallock_zaptime So viele Minuten bleibt ein gesperrter Sender nach der PIN ohne neue Abfrage offen, in einem gesperrten Bouquet alle seine Sender
 menu.hint_personalize Personalisieren Sie ihre Menüs und konfigurieren Sie ihre Benutzermenüs
 menu.hint_pictureviewer_defdir Wählen Sie das Startverzeichnis für den Bildbetrachter
 menu.hint_pictureviewer_scaling Stellen Sie die Bildauflösung ein
@@ -2014,6 +2022,7 @@ messagebox.discard Wollen Sie die Änderungen verwerfen?
 messagebox.error Fehler
 messagebox.exit Beenden
 messagebox.feature_not_supported Funktion wird nicht unterstützt. Bitte wenden Sie sich an Ihren Firmware-Anbieter!
+messagebox.from Nachricht von %s
 messagebox.info Information
 messagebox.need_reboot Die Box muss neu gestartet werden, um die Änderungen wirksam zu machen.\nSoll jetzt neu gestartet werden?
 messagebox.no Nein
@@ -2514,6 +2523,8 @@ opkg.install.local.package Installiere lokales Paket
 opkg.messagebox.please.wait Bitte warten...!
 opkg.messagebox.reinstall %s erneut installieren?
 opkg.messagebox.remove %s entfernen?
+opkg.messagebox.remove.recommended %s wird nur empfohlen von: %s\nKein installiertes Paket benötigt es. Entfernen?
+opkg.messagebox.remove.required %s lässt sich nicht entfernen, es wird benötigt von: %s
 opkg.messagebox.size.error Nicht genügend freier Speicher für Paketinstallation verfügbar!
 opkg.messagebox.updates.available Paket-Aktualisierung(en) verfügbar!
 opkg.separator.packages.available verfügbare Pakete
@@ -2540,13 +2551,16 @@ options.stop stoppen
 options.unlimited unbegrenzt
 osd.preset_screen_a Bildschirm 1
 osd.preset_screen_b Bildschirm 2
+parentallock.bedit_pin_hint Danach öffnet sich die Bouquet-Verwaltung
 parentallock.bouquetmode Bouquets sind standardmässig
+parentallock.bouquetmode_confirm Das Umstellen kehrt die Wirkung aller Sperren um: Gesperrte Sender und Bouquets werden frei, freie gesperrt.\nVorgabe wirklich umstellen?
 parentallock.changepin PIN-Code festlegen
 parentallock.changepin_hint1 Geben Sie hier Ihren neuen PIN-Code ein!
-parentallock.changetolocked Bei vorgesperrten Bouquets
+parentallock.changetolocked Bei vorgesperrten Sendern und Bouquets
 parentallock.defaultlocked gesperrt
 parentallock.defaultunlocked nicht gesperrt
 parentallock.head Jugendschutz PIN
+parentallock.listedit_pin_hint Danach lässt sich die Kanalliste bearbeiten
 parentallock.lockage Sendungen
 parentallock.lockage12 ab 12 Jahren sperren
 parentallock.lockage16 ab 16 Jahren sperren
@@ -2554,6 +2568,7 @@ parentallock.lockage18 ab 18 Jahren sperren
 parentallock.lockedchannel Vorgesperrter Sender
 parentallock.lockedprogram Gesperrtes Programm (FSK ab %d)
 parentallock.menu Sicherheits Menü
+parentallock.menu_pin_hint Danach öffnet sich das Jugendschutz-Menü
 parentallock.never Nie
 parentallock.onsignal Bei gesendeter Vorsperre
 parentallock.parentallock Jugendschutz

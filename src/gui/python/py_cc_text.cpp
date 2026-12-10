@@ -38,6 +38,7 @@ typedef struct
 {
 	PyObject_HEAD
 	CPyCCText *d;
+	PyObject *parent;	/* the window, held while this lives */
 } PyCCTextObject;
 
 static PyTypeObject *cctext_type = NULL;
@@ -70,7 +71,8 @@ PyObject *CPythonInstCCText::CCTextNew(PyTypeObject *type, PyObject *args, PyObj
 		return NULL;
 	}
 
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent");
+	PyObject *parent_window = NULL;
+	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
 
 	long x = OFFSET_INNER_MID, y = OFFSET_INNER_SMALL, dx = -1, dy = -1;
 	std::string text = "";
@@ -123,10 +125,12 @@ PyObject *CPythonInstCCText::CCTextNew(PyTypeObject *type, PyObject *args, PyObj
 	if (self == NULL)
 	{
 		PyErr_Clear();
+		Py_XDECREF(parent_window);
 		return NULL;
 	}
 
 	self->d = new CPyCCText(pars);
+	self->parent = parent_window;
 	return (PyObject *)self;
 }
 
@@ -145,6 +149,7 @@ void CPythonInstCCText::CCTextDelete(PyObject *self)
 	PyCCTextObject *o = (PyCCTextObject *)self;
 	delete o->d;
 	o->d = NULL;
+	Py_CLEAR(o->parent);
 	Py_TYPE(self)->tp_free(self);
 }
 

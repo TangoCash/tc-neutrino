@@ -27,6 +27,10 @@
 
 #ifdef ENABLE_PYTHON
 
+/* Python.h before every standard header: it sets the feature macros those
+   are read under (see pyinstance_helpers.h). */
+#include <gui/python/pyinstance_helpers.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -220,6 +224,10 @@ bool CPythonServer::pyserver_parse_command(CBasicMessage::Header &rmsg __attribu
 
 	if (!CBasicServer::receive_data(connfd, &size, sizeof(size))) {
 		fprintf(stderr, "%s %s %d: receive_data failed\n", __file__, __func__, __LINE__);
+		return true;
+	}
+	if (size == 0) {
+		fprintf(stderr, "%s %s %d: empty request\n", __file__, __func__, __LINE__);
 		return true;
 	}
 	char data[size];

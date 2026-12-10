@@ -148,6 +148,17 @@ struct NeutrinoMessages
 		EVT_START_TIMESHIFT			= CRCInput::RC_Events + 65,
 		EVT_STOP_TIMESHIFT			= CRCInput::RC_Events + 66,
 
+		/* from zapit's command thread for the GUI, as the switch makes the
+		   OSD and the fonts anew; handled by whoever reads the GUI's input,
+		   which is the main loop unless another thread reads it in its
+		   place; data: the value */
+		EVT_SET_VIDEO_SYSTEM			= CRCInput::RC_Events + 67,
+		EVT_SET_OSD_RES				= CRCInput::RC_Events + 68,
+
+		/* from AdZap's worker: the announcement or the zap back is due;
+		   posted again each second until taken; data: what is due */
+		EVT_ADZAP				= CRCInput::RC_Events + 69,
+
 		/* END of CRCInput::RC_Events */
 
 		EVT_CURRENTEPG				= CRCInput::RC_WithData +  1,
@@ -207,7 +218,14 @@ struct NeutrinoMessages
 		/* from coreapi::update::start(), for the web server's update route: an
 		   image update (.bin) out of the update directory to install as the
 		   menu's local update would, data: the absolute path, NUL terminated */
-		EVT_LOCAL_UPDATE			= CRCInput::RC_WithData + 34
+		EVT_LOCAL_UPDATE			= CRCInput::RC_WithData + 34,
+
+		/* from the API (coreapi::osd::message): a message to show, data: a kind
+		   byte, 0 a hint and 1 a box, the message's number (uint32_t, this
+		   machine's byte order), then the name of the AI client it comes for and
+		   the text, each ending in a zero byte, the text's the last byte; the
+		   name is empty for a message from the box's own pages */
+		EVT_API_MESSAGE				= CRCInput::RC_WithData + 35
 	};
 };
 
