@@ -462,6 +462,7 @@ constexpr Descriptor kOsd[] =
 	   the program does, so a change of this row is applied by a restart. */
 	boolRow("infobar_evo_infoviewer")
 		.section("osd")
+		.group(&kOsdInfobar)
 		.label("miscsettings.infobar_evo_infoviewer")
 		.hint("menu.hint_infobar_evo_infoviewer")
 		.defaultValue(1)
