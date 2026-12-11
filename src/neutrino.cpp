@@ -763,6 +763,8 @@ int CNeutrinoApp::loadSetup(const char *fname)
 
 	g_settings.filesystem_is_utf8 = configfile.getBool("filesystem_is_utf8", true);
 
+	g_settings.hal_debug = configfile.getInt32("hal_debug", 0);
+
 	// shutdown
 	g_settings.shutdown_count = configfile.getInt32("shutdown_count", 0);
 	if (g_info.hw_caps->can_shutdown)
@@ -1892,6 +1894,8 @@ void CNeutrinoApp::saveSetup(const char *fname)
 
 	configfile.setBool("filesystem_is_utf8", g_settings.filesystem_is_utf8);
 
+	configfile.setInt32("hal_debug", g_settings.hal_debug);
+
 	// shutdown
 	configfile.setInt32("shutdown_count", g_settings.shutdown_count);
 	configfile.setInt32("power_off_selected", g_settings.power_off_selected);
@@ -2383,12 +2387,14 @@ void CNeutrinoApp::saveSetup(const char *fname)
 
 	const bool is_live_file = !strcmp(fname, NEUTRINO_SETTINGS_FILE);
 	const bool was_modified = configfile.getModifiedFlag();
+	bool written = false;
 	if (!is_live_file || was_modified)
-		configfile.saveConfig(fname);
+		written = configfile.saveConfig(fname);
 
 	/* Menu commits and web writes both end here. A backup under another
-	   name, or a save that changed nothing, is no news. */
-	if (is_live_file && was_modified)
+	   name, a save that changed nothing, or one that did not reach the file
+	   is no news. */
+	if (is_live_file && was_modified && written)
 		coreapi::settings::announceSettingsChanged();
 }
 
@@ -5726,7 +5732,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			// Before the current channel test, which means nothing in standby.
 			bool woken = (mode == NeutrinoModes::mode_standby) && wakeOnto(channel_id, isTVMode);
 
-			if (!woken && channel_id != CZapit::getInstance()->GetCurrentChannelID()) {
+			/* The live channel is zapped to again while a stream holds its
+			   frontend on another transponder. */
+			if (!woken && (channel_id != CZapit::getInstance()->GetCurrentChannelID() || CZapit::getInstance()->LiveDisplaced())) {
 				dvbsub_stop();
 
 				if ((!isTVMode) && (mode != NeutrinoModes::mode_radio) && (mode != NeutrinoModes::mode_webradio)) {
@@ -6082,6 +6090,19 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			AVInputMode( false );
 		}
 	}
+	else if (msg == NeutrinoMessages::EVT_SI_FINISHED) {
+		/* The answer to a guide write whose wait was cut short by a wake
+		   (saveEpg): nothing waits for it any more. Answered unhandled, it
+		   closed the infobar the wake had just put up. */
+		return messages_return::handled;
+	}
+	else if (msg == NeutrinoMessages::EVT_TIMERLIST_CHANGED) {
+		/* Registered so the web side hears of timer changes (published at the
+		   top of this function); for the screens it is nothing to act on.
+		   Answered unhandled, it closed the infobar and every hint box that
+		   was up whenever a timer was added, fired or cleaned up. */
+		return messages_return::handled;
+	}
 	else if (msg == NeutrinoMessages::EVT_RELOAD_PLUGINS) {
 		/* Here and not at whatever asked for it: the list this rebuilds is the
 		   one the screens draw from, and the screens are drawn from this
@@ -6361,7 +6382,8 @@ void CNeutrinoApp::ExitRun(int exit_code)
 	frameBuffer->showFrame("shutdown.jpg");
 
 	delete cHddStat::getInstance();
-	delete CRecordManager::getInstance();
+	/* Stopped, not deleted: the web server's threads ask it until _exit(). */
+	CRecordManager::getInstance()->Shutdown();
 
 	CEpgScan::getInstance()->Stop();
 	if (g_settings.epg_save)
@@ -7555,7 +7577,7 @@ void stop_daemons(bool stopall, bool for_flash)
 
 	if (for_flash) {
 		delete cHddStat::getInstance();
-		delete CRecordManager::getInstance();
+		CRecordManager::getInstance()->Shutdown();
 		delete videoDemux;
 		int ret = my_system(4, "mount", "-no", "remount,ro", "/");
 		printf("remount rootfs readonly %s.\n", (ret == 0)?"successful":"failed"); fflush(stdout);
@@ -7592,7 +7614,7 @@ void sighandler (int signum)
 		CNeutrinoApp::getInstance()->OnShutDown();
 		CProgressBarCache::pbcClear();
 		delete cHddStat::getInstance();
-		delete CRecordManager::getInstance();
+		CRecordManager::getInstance()->Shutdown();
 		//CNeutrinoApp::getInstance()->saveSetup(NEUTRINO_SETTINGS_FILE);
 		stop_daemons();
 		CVFD::getInstance()->setMode(CVFD::MODE_SHUTDOWN);

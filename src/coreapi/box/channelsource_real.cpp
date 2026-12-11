@@ -126,12 +126,24 @@ class RealChannelSource : public ChannelSource
 
 		Status findChannel(ChannelId id, ChannelInfo &out) const
 		{
-			// The empty name has to be typed, or an empty literal would pick
-			// the webtv constructor, which leaves the object unbuilt.
-			CZapitChannel ch(std::string(), 0, 0, 0, 0);
-			if (!CServiceManager::getInstance()->CopyChannel((t_channel_id) id, ch))
+			CServiceManager *manager = CServiceManager::getInstance();
+			if (manager == NULL)
+				return Status::Internal;
+
+			/* The channel where it sits, under the channel lock, and only the
+			   fields fill reads, the same as the listing above. Not
+			   CopyChannel: a whole copy also reads the current and next event
+			   texts, which the channel list on the screen rewrites on every
+			   paint without this lock, and which this answer does not
+			   carry. */
+			CServiceManager::ChannelGuard guard;
+			tallchans *all = manager->GetAllChannels();
+			if (all == NULL)
+				return Status::Internal;
+			tallchans_iterator it = all->find((t_channel_id) id);
+			if (it == all->end())
 				return Status::NotFound;
-			fill(ch, out);
+			fill(it->second, out);
 			return Status::Ok;
 		}
 
@@ -167,10 +179,12 @@ class RealChannelSource : public ChannelSource
 			if (manager == NULL)
 				return Status::Internal;
 
-			/* The channel where it sits and not a copy of it: a copied channel
-			   carries no pids, no table and no track list at all. The same
-			   lookup the running channel is read through, which also reaches
-			   the subservices a copy could not find. */
+			/* The channel where it sits and not a copy of it: a copy carries
+			   the pids but neither the table nor the track list
+			   (CZapitChannel::owned_t), and the table is what says whether the
+			   streams are known. The same lookup the running channel is read
+			   through, which also reaches the NVOD subservices that
+			   findChannel's lookup in the channel map does not. */
 			CServiceManager::ChannelGuard guard;
 			CZapitChannel *ch = manager->FindChannel((t_channel_id) id);
 			if (!ch)
@@ -284,9 +298,22 @@ class RealChannelSource : public ChannelSource
 
 			/* Written out ahead of the reading, which is what makes what the
 			   box is holding win over what is on the disc. Left out, the file
-			   wins, and that is the other half of what the caller asked for. */
+			   wins, and that is the other half of what the caller asked for.
+
+			   Under the channel lock, because the writing walks the channel map
+			   and takes no lock of its own, while the channel stack erases a
+			   channel the last bouquet holding it let go of, a reload already
+			   under way empties the map and the service table monitor adds to
+			   it, each under this lock. Given back before the reading is asked
+			   for, which takes the same lock on the channel stack's thread while
+			   this one waits for its answer. Should the writing ever take this
+			   lock, or any other, the guard has to be looked at again: it is not
+			   a lock a thread may take twice. */
 			if (save_services)
+			{
+				CServiceManager::ChannelGuard guard;
 				CServiceManager::getInstance()->SaveServices(true, true);
+			}
 
 			// Recorded before the reading rather than after it, because what
 			// records it is read while the reading runs.
@@ -520,14 +547,15 @@ class RealChannelSource : public ChannelSource
 			return Status::Ok;
 		}
 
-		// The channel numbers the lists are drawn from, built again from the bouquets as they now
-		// are. It is what makes a change visible without a restart, and what rebuilds the bouquet
-		// of everything no other bouquet holds.
+		/* Sends nothing. The save above numbers the lists again itself and rebuilds the bouquet
+		   of everything no other bouquet holds, after it has answered and before it tells the
+		   screen that the bouquets changed, and the wait the layer above makes next is answered
+		   only once the daemon is through with all of that. A numbering asked for here was served
+		   right behind the save, while the screen, woken by it, walks the bouquets to rebuild its
+		   own lists, and it emptied and refilled that one bouquet under the walk. */
 		Status reloadBouquets()
 		{
 			if (!g_Zapit)
-				return Status::Internal;
-			if (!g_Zapit->renumChannellist())
 				return Status::Internal;
 			return Status::Ok;
 		}

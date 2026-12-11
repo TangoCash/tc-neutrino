@@ -355,10 +355,10 @@ ci.ignore_msg Ignore CA messages
 ci.init_failed CAM init failed
 ci.init_ok CAM init complete
 ci.inserted CAM inserted in slot
-ci.mode Usable CI channel while recording
-ci.mode_0 all channels
-ci.mode_1 same transponder
-ci.mode_2 no other CI channel
+ci.mode Another CI channel
+ci.mode_0 allowed
+ci.mode_1 same transponder only
+ci.mode_2 not allowed
 ci.op Operator profiles
 ci.rec_zapto Zap when recording needs CAM
 ci.removed CAM removed from slot
@@ -1442,7 +1442,7 @@ menu.hint_channellist_show_res_icon Show or hide the icon to signalize resolutio
 menu.hint_channellogos_setup Configure global channel logos options
 menu.hint_channels Open channel list
 menu.hint_ci Conditional access menu\nto setup your CI CAM or embeded Conax card
-menu.hint_ci_mode Allow switching to these channels while CI recording
+menu.hint_ci_mode A CI module often descrambles one channel only. Applies to channels with 'Enable CI': a switch during a CI recording, a stream beside the CI channel on screen
 menu.hint_clock_background Show clock with theme's background color
 menu.hint_clock_mode Switch clock on or off
 menu.hint_clock_seconds Show time format with seconds
@@ -1497,6 +1497,7 @@ menu.hint_fonts Configure GUI fonts and font sizes
 menu.hint_foot_back Change GUI footer background color
 menu.hint_foot_textcolor Change GUI window footer text color
 menu.hint_glcd_support Activate/deactivate GraphLCD
+menu.hint_hal_debug Switches the debug output of this libstb-hal component on or off. Takes effect after Neutrino is restarted
 menu.hint_hdd Format and check data storage
 menu.hint_hdd_allow_set_recdir Allow to set new connected devices as a record medium
 menu.hint_hdd_apply Apply sleep/noise parameters
@@ -1667,6 +1668,7 @@ menu.hint_misc_energy Enable soft-standby, delayed shutdown\ninactivity timers
 menu.hint_misc_epg Save/load EPG options, EPG cache options\nEPG save directory
 menu.hint_misc_filebrowser Filesystem encoding, file rights\ndeny directory leave
 menu.hint_misc_general Standby-, teletext- and debuglevel-settings
+menu.hint_misc_hal_debug Debug output of libstb-hal by component. Takes effect after Neutrino is restarted
 menu.hint_misc_onlineservices Configure and control online services like Weather, TMDb, OMDb, SHOUTCast and YouTube
 menu.hint_misc_zapit Initial TV/Radio channels
 menu.hint_movie Play movies
@@ -2070,6 +2072,16 @@ miscsettings.epg_scan_live Live
 miscsettings.epg_scan_sel Selected
 miscsettings.epg_scan_standby Standby
 miscsettings.general General
+miscsettings.hal_debug libstb-hal debug output
+miscsettings.hal_debug_audio Audio
+miscsettings.hal_debug_ca CA
+miscsettings.hal_debug_demux Demux
+miscsettings.hal_debug_init Initialisation (init)
+miscsettings.hal_debug_play Playback (play)
+miscsettings.hal_debug_player Player (libeplayer3)
+miscsettings.hal_debug_power Power management (power)
+miscsettings.hal_debug_record Recording (record)
+miscsettings.hal_debug_video Video
 miscsettings.head Extended settings
 miscsettings.infobar Infobar
 miscsettings.infobar_analogclock Analog clock

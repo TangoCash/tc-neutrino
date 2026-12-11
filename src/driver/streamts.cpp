@@ -620,7 +620,16 @@ bool CStreamManager::Parse(int fd, stream_pids_t &pids, t_channel_id &chid, CFro
 		return false;
 	}
 
-	PreparePids(channel, pids, is_e2);
+	{
+		// zapit deletes a channel's audio tracks under the channel lock
+		// when it zaps away from it: the lookup and the copy of the pids
+		// hold that lock, and take no other inside it
+		CServiceManager::ChannelGuard guard;
+		channel = CServiceManager::getInstance()->FindChannel(chid);
+		if (!channel)
+			return false;
+		PreparePids(channel, pids, is_e2);
+	}
 
 	return !pids.empty();
 }
@@ -705,6 +714,13 @@ bool CStreamManager::AddClient(int connfd)
 	if (!parsed)
 		return false;
 
+	/* Room for ten reads in each client's socket, for one that joins a
+	   running stream as for the one that starts it, asked for before the
+	   reader can send to it: the reader does not wait for a client. */
+	int sendsize = 10*IN_SIZE;
+	unsigned int m = sizeof(sendsize);
+	setsockopt(connfd, SOL_SOCKET, SO_SNDBUF, (void *)&sendsize, m);
+
 	streammap_iterator_t it = streams.find(channel_id);
 	if (it != streams.end()) {
 		it->second->AddClient(connfd);
@@ -718,9 +734,6 @@ bool CStreamManager::AddClient(int connfd)
 			stream->is_e2_stream = is_e2;
 		}
 
-		int sendsize = 10*IN_SIZE;
-		unsigned int m = sizeof(sendsize);
-		setsockopt(connfd, SOL_SOCKET, SO_SNDBUF, (void *)&sendsize, m);
 		if (stream->Open() && stream->Start())
 			streams.insert(streammap_pair_t(channel_id, stream));
 		else
@@ -729,9 +742,10 @@ bool CStreamManager::AddClient(int connfd)
 	return true;
 }
 
-void CStreamManager::RemoveClient(int fd)
+bool CStreamManager::RemoveClient(int fd)
 {
 	CStreamInstance *stream_to_stop = NULL;
+	bool idle = false;
 	{
 		OpenThreads::ScopedLock<OpenThreads::Mutex> m_lock(mutex);
 		for (streammap_iterator_t it = streams.begin(); it != streams.end(); ++it) {
@@ -741,6 +755,7 @@ void CStreamManager::RemoveClient(int fd)
 				if (stream->GetFdCount() == 0) {
 					stream_to_stop = stream;
 					streams.erase(stream->GetChannelId());
+					idle = streams.empty();
 				}
 				break;
 			}
@@ -750,6 +765,7 @@ void CStreamManager::RemoveClient(int fd)
 		stream_to_stop->Stop();
 		delete stream_to_stop;
 	}
+	return idle;
 }
 
 void CStreamManager::run()
@@ -820,8 +836,11 @@ void CStreamManager::run()
 				} else {
 					if (pfd[i].revents & (POLLHUP | POLLRDHUP)) {
 						printf("CStreamManager::run(): POLLHUP, fd %d\n", pfd[i].fd);
-						RemoveClient(pfd[i].fd);
-						if (streams.empty()) {
+						/* Announced once, by the hang-up that ended the
+						   last stream: a stale entry of a stream stopped
+						   meanwhile, for a recording or by another
+						   hang-up, ends nothing. */
+						if (RemoveClient(pfd[i].fd)) {
 							poll_timeout = 2000;
 							g_RCInput->postMsg(NeutrinoMessages::EVT_STREAM_STOP, 0);
 						}

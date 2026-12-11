@@ -161,13 +161,18 @@ coreapi_tests_SOURCES = \
 	zapit/test_zapitclient_getpids.cpp \
 	zapit/test_zapitclient_bouquetwrite.cpp \
 	zapit/test_zapitclient_await.cpp \
+	zapit/test_livetp.cpp \
 	system/test_atomicfile.cpp \
 	system/test_heldmessages.cpp \
 	system/test_name_ending.cpp \
+	system/test_listedfetch.cpp \
+	system/test_download_whole.cpp \
 	driver/test_postmsg.cpp \
 	driver/test_eventframe.cpp \
 	driver/test_tsaudiotype.cpp \
 	driver/test_streamformat.cpp \
+	driver/test_recordtuner.cpp \
+	driver/test_keyrepeat.cpp \
 	coreapi/test_eventbus.cpp \
 	coreapi/test_messagebridge.cpp \
 	coreapi/test_channels.cpp \
@@ -188,6 +193,7 @@ coreapi_tests_SOURCES = \
 	system/test_httptool.cpp \
 	system/test_remotetimer.cpp \
 	timerd/test_timerwake.cpp \
+	timerd/test_timerepg.cpp \
 	lib/timerdclient/test_timerdannounce.cpp \
 	coreapi/test_storage.cpp \
 	coreapi/test_storagedisks.cpp \
@@ -220,6 +226,7 @@ coreapi_tests_SOURCES = \
 	coreapi/test_apply_osd.cpp \
 	gui/test_settingactive.cpp \
 	gui/test_settingfollow.cpp \
+	gui/test_yaftreap.cpp \
 	httpd/test_server.cpp \
 	support/test_httpclient.cpp \
 	coreapi/test_httpstatus.cpp \
@@ -273,6 +280,7 @@ coreapi_tests_SOURCES = \
 	support/answers.cpp \
 	support/parts.cpp \
 	support/parts.h \
+	support/fetchserver.cpp \
 	support/helperstubs.cpp
 
 # The channel object is linked rather than reimplemented, so a change to its copy
@@ -283,6 +291,9 @@ coreapi_tests_SOURCES = \
 # of them is reached because nothing here calls the install function each defines.
 # settingssource_real.o is the one adapter that is driven: it needs the program's
 # settings struct and a table, both of which a case builds.
+# recordtuner.o is what a recording decides about the live frontend, plain code
+# over values read off the box, linked so the cases drive the object the
+# program runs.
 # rcinput.o carries the message queue under test; abstime.o is the only object it
 # needs besides the stubs in test_postmsg.cpp. commandsink_real.o comes out of the
 # archive with it, which is why that adapter lives in a file of its own.
@@ -296,7 +307,10 @@ coreapi_tests_SOURCES = \
 # remotetimer.o is what the timer screen asks another box's API with, driven the
 # same way: what it sends, how it logs in when the other end refuses, and how it
 # reads a list back are all visible only from the other side of a socket.
-# timerwake.o is the one object of the timer daemon that links on its own.
+# timerwake.o is one object of the timer daemon that links on its own;
+# timerepg.o, the moment a recording's guide event is looked up at, is the other.
+# reap.o is how the terminal collects its own child, linked so the cases
+# drive the object the program runs; it needs nothing but the C library.
 # helpers.o carries the spawn helper the shipped program uses, so the case that
 # pins what it does with an ampersand drives that object and not a copy. debug.o,
 # the json archive and the network library are what it needs besides;
@@ -331,15 +345,19 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/system/helpers.o \
 	$(top_builddir)/src/system/httptool.o \
 	$(top_builddir)/src/system/remotetimer.o \
+	$(top_builddir)/src/gui/widget/yaft/reap.o \
 	$(top_builddir)/src/timerd/timerwake.o \
+	$(top_builddir)/src/timerd/timerepg.o \
 	$(top_builddir)/src/system/debug.o \
 	$(top_builddir)/lib/jsoncpp/libjsoncpp.a \
 	$(top_builddir)/src/zapit/channel.o \
 	$(top_builddir)/src/zapit/fbc.o \
+	$(top_builddir)/src/zapit/livetp.o \
 	$(top_builddir)/src/zapit/client/libzapitclient.a \
 	$(top_builddir)/src/driver/rcinput.o \
 	$(top_builddir)/src/driver/abstime.o \
 	$(top_builddir)/src/driver/tsaudiotype.o \
+	$(top_builddir)/src/driver/recordtuner.o \
 	$(top_builddir)/lib/libmd5sum/libmd5sum.a \
 	$(top_builddir)/lib/libconfigfile/libconfigfile.a \
 	$(top_builddir)/lib/timerdclient/libtimerdclient.a \
@@ -380,7 +398,7 @@ whole.log: $(PART_TESTS:.part=.log)
 $(PART_TESTS) whole.merge:
 	@: > $@
 
-EXTRA_DIST = support/catch.hpp support/fakes.h support/phaseenv.h support/phasefakes.h support/phaseseams.inc support/fakevideo.h support/fakeaudio.h support/fakececlink.h scan/apply-phase-seams.txt support/conditions.h support/rcfixture.h support/counts.h support/answers.h support/counts.txt support/counts-mcp.txt support/part-seconds.txt support/httpclient.h support/fakemisc.h support/fakesectionsd.h support/fakerc.h support/fakelocalization.h support/applytest.h support/fakeci.h support/fakeservices.h support/fakeupdate.h support/fakeplugins.h support/fakeweather.h support/fakelcd4l.h support/fakevfd.h support/fakeglcd.h support/fakeosd.h support/boundedrows.h support/fakerecordconfig.h support/fakehdd.h support/fakewebchannels.h \
+EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/phaseenv.h support/phasefakes.h support/phaseseams.inc support/fakevideo.h support/fakeaudio.h support/fakececlink.h scan/apply-phase-seams.txt support/conditions.h support/rcfixture.h support/counts.h support/answers.h support/counts.txt support/counts-mcp.txt support/part-seconds.txt support/httpclient.h support/fakemisc.h support/fakesectionsd.h support/fakerc.h support/fakelocalization.h support/applytest.h support/fakeci.h support/fakeservices.h support/fakeupdate.h support/fakeplugins.h support/fakeweather.h support/fakelcd4l.h support/fakevfd.h support/fakeglcd.h support/fakeosd.h support/boundedrows.h support/fakerecordconfig.h support/fakehdd.h support/fakewebchannels.h \
 	scan/extract-enum.sh support/merge-counts.sh \
 	scan/check-hook.sh scan/check-fieldtypes.sh \
 	scan/check-hardware.sh scan/pastes.awk scan/fixtures/pastes scan/check-cecmodes.sh scan/check-denominator.sh \
@@ -390,6 +408,13 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/phaseenv.h support/phasef
 	scan/check-channellist-invalidation.sh \
 	scan/check-lock-counts-rebuilt.sh \
 	scan/check-webtv-age.sh \
+	scan/check-listed-guides.sh \
+	scan/check-timer-stop-saved.sh \
+	scan/check-record-shutdown.sh \
+	scan/check-timer-epgid.sh \
+	scan/check-live-displaced.sh \
+	scan/check-record-tuner.sh \
+	scan/check-xmltv-auto-lock.sh \
 	scan/check-parental-ui.sh \
 	scan/check-version-answers.sh \
 	scan/check-list-reader-threads.sh scan/block.awk \
@@ -601,6 +626,13 @@ SCAN_CHECKS = \
 	scan-channellist-invalidation \
 	scan-lock-counts-rebuilt \
 	scan-webtv-age \
+	scan-listed-guides \
+	scan-timer-stop-saved \
+	scan-record-shutdown \
+	scan-timer-epgid \
+	scan-live-displaced \
+	scan-record-tuner \
+	scan-xmltv-auto-lock \
 	scan-parental-ui \
 	scan-version-answers \
 	scan-list-reader-threads \
@@ -807,6 +839,27 @@ scan-lock-counts-rebuilt:
 
 scan-webtv-age:
 	@$(SHELL) $(srcdir)/scan/check-webtv-age.sh $(top_srcdir)
+
+scan-listed-guides:
+	@$(SHELL) $(srcdir)/scan/check-listed-guides.sh $(top_srcdir)
+
+scan-timer-stop-saved:
+	@$(SHELL) $(srcdir)/scan/check-timer-stop-saved.sh $(top_srcdir)
+
+scan-record-shutdown:
+	@$(SHELL) $(srcdir)/scan/check-record-shutdown.sh $(top_srcdir)
+
+scan-timer-epgid:
+	@$(SHELL) $(srcdir)/scan/check-timer-epgid.sh $(top_srcdir)
+
+scan-live-displaced:
+	@$(SHELL) $(srcdir)/scan/check-live-displaced.sh $(top_srcdir)
+
+scan-record-tuner:
+	@$(SHELL) $(srcdir)/scan/check-record-tuner.sh $(top_srcdir)
+
+scan-xmltv-auto-lock:
+	@$(SHELL) $(srcdir)/scan/check-xmltv-auto-lock.sh $(top_srcdir)
 
 scan-parental-ui:
 	@$(SHELL) $(srcdir)/scan/check-parental-ui.sh $(top_srcdir)

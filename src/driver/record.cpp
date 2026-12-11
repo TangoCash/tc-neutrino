@@ -56,6 +56,7 @@
 #include <driver/record.h>
 #include <driver/radiotext.h>
 #include <driver/streamts.h>
+#include <driver/recordtuner.h>
 #include <driver/abstime.h>
 #include <zapit/capmt.h>
 #include <zapit/channel.h>
@@ -1305,6 +1306,40 @@ CRecordManager::~CRecordManager()
 	sm.unlock();
 }
 
+/* What the destructor did, under the lock the readers of the maps take. The
+   lock is tried for 2 s in steps of 10 ms, never waited for: from a signal
+   handler the thread the signal interrupted may be the one holding it, and
+   on the program's own end a loop a recording start runs may be. The
+   recordings then stay as they are on disc, and the end goes on. */
+bool CRecordManager::Shutdown()
+{
+	bool locked = false;
+	for (int i = 0; i < 200 && !locked; i++) {
+		locked = mutex.trylock() == 0;
+		if (!locked)
+			usleep(10 * 1000);
+	}
+	if (!locked) {
+		printf("[recordmanager] %s: the lock stays taken, the recordings are left as they are\n", __func__);
+		return false;
+	}
+	for (recmap_iterator_t it = recmap.begin(); it != recmap.end(); it++) {
+		CRecordInstance * inst = it->second;
+		inst->Stop();
+		delete inst;
+	}
+	recmap.clear();
+	for (nextmap_iterator_t it = nextmap.begin(); it != nextmap.end(); it++) {
+		/* Note: CTimerd::RecordingInfo is a class! => typecast to avoid destructor call */
+		delete[] (unsigned char *) (*it);
+	}
+	nextmap.clear();
+	durations.clear();
+	autoshift = false;
+	mutex.unlock();
+	return true;
+}
+
 CRecordManager * CRecordManager::getInstance()
 {
 	sm.lock();
@@ -2232,7 +2267,13 @@ bool CRecordManager::CutBackNeutrino(const t_channel_id channel_id, CFrontend * 
 	bool mode_changed = false;
 	CFrontend *live_fe = CZapit::getInstance()->GetLiveFrontend();
 	frontend = live_fe;
-	if(live_channel_id != channel_id) {
+	/* The live channel is recorded off the live frontend only while that one
+	   carries its transponder: a wake whose zap found no frontend, and an EPG
+	   scan in standby, leave the live channel id where the frontend is not. */
+	const bool live_serves = recordtuner::liveServes(live_fe != NULL, live_fe && live_fe->tuned,
+							  live_fe ? live_fe->getTsidOnid() : 0,
+							  channel->getTransponderId());
+	if(live_channel_id != channel_id || !live_serves) {
 		/* first try to get frontend for record with locked live */
 		bool unlock = true;
 		/* executed in neutrino thread - possible race with zap NOWAIT and epg scan zap */
@@ -2250,9 +2291,9 @@ bool CRecordManager::CutBackNeutrino(const t_channel_id channel_id, CFrontend * 
 		if (frontend == NULL)
 			return false;
 
-		/* if allocateFE was successful, full zapTo_serviceID 
-		 * needed, if record frontend same as live, and its on different TP */
-		bool found = (live_fe != frontend) || IS_WEBCHAN(live_channel_id) || SAME_TRANSPONDER(live_channel_id, channel_id);
+		/* if allocateFE was successful, full zapTo_serviceID
+		 * needed, if record frontend same as live, and it does not carry the TP */
+		bool found = !recordtuner::fullZap(live_fe == frontend, IS_WEBCHAN(live_channel_id), live_serves);
 
 		/* stop all streams on that fe, if we going to change transponder */
 		if (!frontend->sameTsidOnid(channel->getTransponderId()))
