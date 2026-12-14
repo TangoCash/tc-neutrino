@@ -190,8 +190,12 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		return ret;
 	}
 
+	/* No item under the cursor (an empty menu, or nothing selected yet)
+	   leaves the name empty; the colour keys work without one, and an
+	   empty name matches no package below. */
 	int selected = menu->getSelected();
-	std::string pkg_name = std::string(menu->getItem(selected)->getName());
+	CMenuItem *item = selected >= 0 ? menu->getItem(selected) : NULL;
+	std::string pkg_name = (item && item->getName()) ? item->getName() : "";
 
 	// Toggle expert mode
 	if (actionKey == "rc_yellow")
@@ -227,7 +231,11 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		if (fileBrowser.exec((*local_dir).c_str()))
 		{
 			string package = fileBrowser.getSelectedFile()->Name;
-			if (!installPackage(package))
+			/* A package of this version may be installed already: opkg
+			   would find it up to date and leave it. Installing it again
+			   from the file is what the user asks for then, and there is
+			   no other way for a package that is in no feed. */
+			if (!installPackage(package, "--force-reinstall"))
 				showError(g_Locale->getText(LOCALE_OPKG_FAILURE_INSTALL), NULL, package);
 				/* errno is never set properly, the string is totally useless.
 				showError(g_Locale->getText(LOCALE_OPKG_FAILURE_INSTALL), strerror(errno), package);
@@ -304,34 +312,28 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		}
 		else
 		{
-			// allow uninstall...
 			std::string section = pkg_map[pkg_name].section;
-			if (!expert_mode)
-			{
-				// Allow uninstall of optional packages independent of expert mode
-				if (section == "neutrino-plugin" || section == "optional")
-				{	msgBox.setShowedButtons(CMsgBox::mbYes | CMsgBox::mbNo | CMsgBox::mbBack);
-					msgBox.setButtonText(CMsgBox::mbNo, LOCALE_OPKG_BUTTON_UNINSTALL);
-				}
-				else
-					msgBox.setShowedButtons(CMsgBox::mbBack | CMsgBox::mbYes);
-			}
-			else
-			{
-				// Modify uninstall function with expert mode, some system packages should not be touched!
-				if (section.find(" user ") != std::string::npos)
-				{
-					// Allow uninstall with expert mode
-					msgBox.setShowedButtons(CMsgBox::mbYes | CMsgBox::mbNo | CMsgBox::mbBack);
-					msgBox.setButtonText(CMsgBox::mbNo, LOCALE_OPKG_BUTTON_UNINSTALL);
-				}
-				else
-				{
-					// Disallow uninstall with expert mode
-					msgBox.setShowedButtons(CMsgBox::mbBack | CMsgBox::mbYes);
-				}
-			}
-			msgBox.setButtonText(CMsgBox::mbYes, LOCALE_OPKG_BUTTON_REINSTALL);
+			// Allow uninstall of optional packages; in expert mode of
+			// those marked " user " only, some system packages should not
+			// be touched!
+			bool removable = !expert_mode
+				? (section == "neutrino-plugin" || section == "optional")
+				: (section.find(" user ") != std::string::npos);
+			/* Only a package opkg can fetch again can be installed again:
+			   one that is in no feed any more, or the image itself, has
+			   no package file. */
+			bool reinstallable = !pkg_map[pkg_name].filename.empty();
+
+			int buttons = CMsgBox::mbBack;
+			if (reinstallable)
+				buttons |= CMsgBox::mbYes;
+			if (removable)
+				buttons |= CMsgBox::mbNo;
+			msgBox.setShowedButtons(buttons);
+			if (removable)
+				msgBox.setButtonText(CMsgBox::mbNo, LOCALE_OPKG_BUTTON_UNINSTALL);
+			if (reinstallable)
+				msgBox.setButtonText(CMsgBox::mbYes, LOCALE_OPKG_BUTTON_REINSTALL);
 		}
 
 		// Show and execute message handler.
@@ -864,28 +866,33 @@ void COPKGManager::updateMenu()
 			it->second.forwarder->setDescription(it->second.hint);
 			it->second.forwarder->iconName_Info_right = NEUTRINO_ICON_MARKER_USER_BUSY;
 		}
-
-		// Here we fill the vector 'v_all_items' with all contents, which we created above.
-		std::vector<CMenuItem*> v_all_items;
-		v_all_items.reserve(v_intro_items.size() + v_upgradable.size() + v_installed.size() + v_not_installed.size()); // HINT: size of plugin vectors not relevant here
-
-		// At 1st we add intro items...
-		v_all_items.insert(v_all_items.end(), v_intro_items.begin(), v_intro_items.end());
-
-		// ... section upgradeable packages
-		v_all_items.insert(v_all_items.end(), v_upgradable.begin(), v_upgradable.end());
-
-		// ... section installed and available plugins
-		v_all_items.insert(v_all_items.end(), v_plugins_installed.begin(), v_plugins_installed.end());
-		v_all_items.insert(v_all_items.end(), v_plugins_not_installed.begin(), v_plugins_not_installed.end());
-
-		// ... all other installed and available packages
-		v_all_items.insert(v_all_items.end(), v_installed.begin(), v_installed.end());
-		v_all_items.insert(v_all_items.end(), v_not_installed.begin(), v_not_installed.end());
-
-		// Finally we move all forwarders to current menu widget
-		menu->getItems() = std::move(v_all_items);
 	}
+
+	/* Assembled once, after the loop: with no package to show (opkg could
+	   not read its feeds and the image itself is hidden) the loop never
+	   gets here, and the menu must still have its intro items, or the
+	   colour keys find no item to read a name from. */
+	std::vector<CMenuItem*> v_all_items;
+	v_all_items.reserve(v_intro_items.size() + v_upgradable.size()
+		+ v_plugins_installed.size() + v_plugins_not_installed.size()
+		+ v_installed.size() + v_not_installed.size());
+
+	// At 1st we add intro items...
+	v_all_items.insert(v_all_items.end(), v_intro_items.begin(), v_intro_items.end());
+
+	// ... section upgradeable packages
+	v_all_items.insert(v_all_items.end(), v_upgradable.begin(), v_upgradable.end());
+
+	// ... section installed and available plugins
+	v_all_items.insert(v_all_items.end(), v_plugins_installed.begin(), v_plugins_installed.end());
+	v_all_items.insert(v_all_items.end(), v_plugins_not_installed.begin(), v_plugins_not_installed.end());
+
+	// ... all other installed and available packages
+	v_all_items.insert(v_all_items.end(), v_installed.begin(), v_installed.end());
+	v_all_items.insert(v_all_items.end(), v_not_installed.begin(), v_not_installed.end());
+
+	// Finally we move all forwarders to current menu widget
+	menu->getItems() = std::move(v_all_items);
 
 	// add footer with some buttons
 	menu->addKey(CRCInput::RC_blue, this, "rc_blue");
@@ -1654,7 +1661,7 @@ bool COPKGManager::installPackage(const string &pkg_name, string options, bool f
 			{
 				int msgRet = ShowMsg("Installation", "Unsatisfied deps while installation! Try to repeat to force dependencies!", CMsgBox::mbrCancel, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 600, -1);
 				if (msgRet == CMsgBox::mbrYes)
-					return installPackage(pkg_name, "--force-depends");
+					return installPackage(pkg_name, options + " --force-depends");
 				break;
 			}
 			default:

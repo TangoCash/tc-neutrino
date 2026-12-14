@@ -70,6 +70,7 @@ void CLuaInstVideo::LuaVideoRegister(lua_State *L)
 		{ "createChannelIDfromUrl", CLuaInstVideo::createChannelIDfromUrl },
 		{ "getNeutrinoMode",        CLuaInstVideo::getNeutrinoMode },
 		{ "setSinglePlay",          CLuaInstVideo::setSinglePlay },
+		{ "setLive",                CLuaInstVideo::setLive },
 		{ "__gc",                   CLuaInstVideo::VideoDelete },
 #ifdef SCREENSHOT
 		{ "Screenshot",				CLuaInstVideo::Screenshot },
@@ -199,9 +200,14 @@ int CLuaInstVideo::PlayFile(lua_State *L)
 	}
 
 	bool sp = false;
+	bool live = false;
+	std::vector<ScriptVideo::Programme> programmes;
 	if (luaL_testudata(L, 1, LUA_CLASSNAME) == NULL)
-		if (D)
+		if (D) {
 			sp = D->singlePlay;
+			live = D->live;
+			programmes = D->programmes;
+		}
 	const char *title;
 	const char *info1 = "";
 	const char *info2 = "";
@@ -221,7 +227,7 @@ int CLuaInstVideo::PlayFile(lua_State *L)
 		drmparams = luaL_checkstring(L, 7);
 	printf("CLuaInstVideo::%s: title %s file %s\n", __func__, title, fname);
 	CLuaPlayHook hook(L, D != NULL && !D->infoFunc.empty());
-	int ret = ScriptVideo::playFile(sp, title, fname, info1, info2, fname2, &hook, drmparams);
+	int ret = ScriptVideo::playFile(sp, title, fname, info1, info2, fname2, &hook, drmparams, live, programmes);
 	if (D != NULL && !D->infoFunc.empty())
 		D->infoFunc = "";
 	lua_pushinteger(L, ret);
@@ -347,6 +353,57 @@ int CLuaInstVideo::setSinglePlay(lua_State *L)
 		mode = _luaL_checkbool(L, 2);
 
 	D->singlePlay = mode;
+	return 0;
+}
+
+/* v:setLive(mode=true), v:setLive(true, start, end), v:setLive(true,
+   schedule): the plays that follow are of a live stream, with the times
+   of its programme or a schedule { {start, end, title}, ... }; see
+   ScriptVideo in scriptapi/script_video.h for all of it */
+int CLuaInstVideo::setLive(lua_State *L)
+{
+	CLuaVideo *D = VideoCheckData(L, 1);
+	if (!D) return 0;
+	bool mode = true;
+	int numargs = lua_gettop(L);
+	if (numargs > 1)
+		mode = _luaL_checkbool(L, 2);
+
+	D->live = mode;
+	D->programmes.clear();
+	if (!mode)
+		return 0;
+
+	if (numargs > 2 && lua_istable(L, 3))
+	{
+		int n = (int)lua_rawlen(L, 3);
+		for (int i = 1; i <= n; i++)
+		{
+			lua_rawgeti(L, 3, i);
+			if (lua_istable(L, -1))
+			{
+				ScriptVideo::Programme p;
+				lua_rawgeti(L, -1, 1);
+				p.start = (time_t)lua_tointeger(L, -1);
+				lua_rawgeti(L, -2, 2);
+				p.end = (time_t)lua_tointeger(L, -1);
+				lua_rawgeti(L, -3, 3);
+				if (lua_isstring(L, -1))
+					p.title = lua_tostring(L, -1);
+				lua_pop(L, 3);
+				D->programmes.push_back(p);
+			}
+			lua_pop(L, 1);
+		}
+	}
+	else
+	{
+		ScriptVideo::Programme p;
+		p.start = (numargs > 2 && !lua_isnil(L, 3)) ? (time_t)luaL_checkinteger(L, 3) : 0;
+		p.end = (numargs > 3 && !lua_isnil(L, 4)) ? (time_t)luaL_checkinteger(L, 4) : 0;
+		if (p.start > 0 && p.end > p.start)
+			D->programmes.push_back(p);
+	}
 	return 0;
 }
 

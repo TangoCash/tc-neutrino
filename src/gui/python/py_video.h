@@ -32,12 +32,18 @@
 
 #include "pyinstance_helpers.h"
 
+#include <vector>
+
+#include <scriptapi/script_video.h>
+
 class CPyVideo
 {
 	public:
 		bool singlePlay;
+		bool live;
+		std::vector<ScriptVideo::Programme> programmes;
 		PyObject *infoFunc;
-		CPyVideo() { singlePlay = false; infoFunc = NULL; }
+		CPyVideo() { singlePlay = false; live = false; infoFunc = NULL; }
 		~CPyVideo() { Py_XDECREF(infoFunc); }
 };
 
@@ -75,6 +81,7 @@ class CPythonInstVideo
 		static PyObject *CreateChannelIDfromUrl(PyObject *self, PyObject *args, PyObject *kwds);
 		static PyObject *GetNeutrinoMode(PyObject *self, PyObject *args, PyObject *kwds);
 		static PyObject *SetSinglePlay(PyObject *self, PyObject *args, PyObject *kwds);
+		static PyObject *SetLive(PyObject *self, PyObject *args, PyObject *kwds);
 };
 
 #endif //_PYVIDEO_H

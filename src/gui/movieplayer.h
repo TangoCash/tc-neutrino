@@ -70,6 +70,15 @@ class CFrameBuffer;
 class CMoviePlayerGui : public CMenuTarget
 {
  public:
+	/* a programme of the schedule of a live stream: start and end in
+	   seconds since the epoch, and its title, which may be empty */
+	struct live_programme_t
+	{
+		time_t start;
+		time_t end;
+		std::string title;
+	};
+
 	enum state
 		{
 		    STOPPED     =  0,
@@ -253,9 +262,14 @@ class CMoviePlayerGui : public CMenuTarget
 	/* playback from file */
 	bool is_file_player;
 	bool is_audio_playing;
-	/* a live stream from a UPnP server: its length is only what has been
-	   buffered so far, so there is no position or remaining time to show */
+	/* a live stream from a UPnP server or a script: its length is only
+	   what has been buffered so far, so there is no position or remaining
+	   time to show */
 	bool is_live;
+	/* the schedule of a script's live stream, as the script knows it */
+	std::vector<live_programme_t> live_programmes;
+	int liveProgrammeNow();
+	void updatePercent();
 	bool iso_file;
 	bool stopped;
 	CFileBrowser * filebrowser;
@@ -388,6 +402,15 @@ class CMoviePlayerGui : public CMenuTarget
 	int GetDuration() { return duration; }
 	int getState() { return playstate; }
 	void UpdatePosition();
+	/* the schedule of the next live stream of a script, empty for none;
+	   see is_live */
+	void setLiveProgrammes(const std::vector<live_programme_t> &programmes) { live_programmes = programmes; }
+	/* the programme a live stream plays now, false without one */
+	bool getLiveProgramme(time_t &start, time_t &end);
+	/* the programme on air and the next one, as "HH:MM title", for the
+	   infobar; false, and both untouched, where the schedule has no title
+	   for the programme on air */
+	bool getLiveInfo(std::string &info1, std::string &info2);
 	tshift_mode timeshift;
 	void deleteTimeshift() { timeshift_deletion = true; }
 	void moveTimeshift() { timeshift_to_record = true; }

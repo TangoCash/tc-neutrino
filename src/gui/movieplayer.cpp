@@ -1254,9 +1254,10 @@ int CMoviePlayerGui::exec(CMenuTarget * parent, const std::string & actionKey)
 		is_file_player = true;
 		PlayFile();
 	}
-	else if (actionKey == "http_script") {
+	else if (actionKey == "http_script" || actionKey == "http_script_live") {
 		isHTTP = true;
 		isScriptPlay = true;
+		is_live = (actionKey == "http_script_live");
 		is_file_player = true;
 		PlayFile();
 		haveLuaInfoFunc = false;
@@ -3435,8 +3436,7 @@ void CMoviePlayerGui::PlayFileLoop(void)
 						FileTimeOSD->kill();
 				}
 
-				if (duration > 100)
-					file_prozent = (unsigned char) (position / (duration / 100));
+				updatePercent();
 
 #ifdef ENABLE_GRAPHLCD
 				if (!bgThread) {
@@ -3479,7 +3479,7 @@ void CMoviePlayerGui::PlayFileLoop(void)
 #endif
 #if HAVE_CST_HARDWARE
 				/* in case ffmpeg report incorrect values */
-				if(file_prozent > 89 && (playstate == CMoviePlayerGui::PLAY) && (speed == 1)){
+				if(!is_live && file_prozent > 89 && (playstate == CMoviePlayerGui::PLAY) && (speed == 1)){
 					if(position_tmp != position){
 						position_tmp = position ;
 						eof2 = 0;
@@ -4159,8 +4159,11 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 
 	if (g_settings.movieplayer_display_playtime)
 		updateLcd(false); // force title
-	/* not moviebrowser => use the filename as title */
-	g_InfoViewer->showMovieTitle(playstate, 0, pretty_name, info_1, info_2, duration, position, repeat_mode);
+	/* not moviebrowser => use the filename as title; a live stream with a
+	   schedule shows the programme on air now */
+	std::string i1 = info_1, i2 = info_2;
+	getLiveInfo(i1, i2);
+	g_InfoViewer->showMovieTitle(playstate, 0, pretty_name, i1, i2, duration, position, repeat_mode);
 }
 
 bool CMoviePlayerGui::getAudioName(int apid, std::string &apidtitle)
@@ -4675,12 +4678,68 @@ void CMoviePlayerGui::UpdatePosition()
 	}
 	while (!playback->GetPosition(position, duration, isWebChannel));
 
-	if (duration > 100)
-		file_prozent = (unsigned char) (position / (duration / 100));
+	updatePercent();
 	FileTimeOSD->update(position, duration);
 #ifdef DEBUG
 	printf("CMoviePlayerGui::%s: spd %d pos %d/%d (%d, %d%%)\n", __func__, speed, position, duration, duration-position, file_prozent);
 #endif
+}
+
+/* the index of the programme of a live stream on air now, -1 for none */
+int CMoviePlayerGui::liveProgrammeNow()
+{
+	if (!is_live)
+		return -1;
+	time_t now = time(NULL);
+	for (size_t i = 0; i < live_programmes.size(); i++)
+	{
+		const live_programme_t &p = live_programmes[i];
+		if (p.start > 0 && p.end > p.start && p.start <= now && now < p.end)
+			return (int)i;
+	}
+	return -1;
+}
+
+bool CMoviePlayerGui::getLiveProgramme(time_t &start, time_t &end)
+{
+	int i = liveProgrammeNow();
+	if (i < 0)
+		return false;
+	start = live_programmes[i].start;
+	end = live_programmes[i].end;
+	return true;
+}
+
+static std::string liveInfoOf(const CMoviePlayerGui::live_programme_t &p)
+{
+	struct tm t;
+	localtime_r(&p.start, &t);
+	char hhmm[6];
+	snprintf(hhmm, sizeof(hhmm), "%02d:%02d", t.tm_hour, t.tm_min);
+	return std::string(hhmm) + " " + p.title;
+}
+
+bool CMoviePlayerGui::getLiveInfo(std::string &info1, std::string &info2)
+{
+	int i = liveProgrammeNow();
+	if (i < 0 || live_programmes[i].title.empty())
+		return false;
+	info1 = liveInfoOf(live_programmes[i]);
+	info2 = "";
+	if ((size_t)i + 1 < live_programmes.size() && !live_programmes[i + 1].title.empty())
+		info2 = liveInfoOf(live_programmes[i + 1]);
+	return true;
+}
+
+/* How far the play is: a file by its position, a live stream by the time
+   of the programme it plays, or not at all without one. */
+void CMoviePlayerGui::updatePercent()
+{
+	time_t start, end;
+	if (is_live)
+		file_prozent = getLiveProgramme(start, end) ? (int)((time(NULL) - start) * 100 / (end - start)) : 0;
+	else if (duration > 100)
+		file_prozent = (unsigned char) (position / (duration / 100));
 }
 
 void CMoviePlayerGui::showHelp()
