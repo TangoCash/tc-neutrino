@@ -327,6 +327,10 @@ CNeutrinoApp::CNeutrinoApp()
 	deferred_recheck_timer	= 0;
 	webchannels_boot_check_done = false;
 	webchannels_retry_timer	= 0;
+	xmltv_delay_timer	= 0;
+	xmltv_delay_deadline	= 0;
+	xmltv_delay_due		= 0;
+	xmltv_last_webtv_start	= 0;
 	current_muted		= 0;
 	recordingstatus		= 0;
 	list_views_open		= 0;
@@ -555,8 +559,6 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	g_settings.start_volume = configfile.getInt32("start_volume", -1);
 	if (g_settings.start_volume >= 0)
 		g_settings.current_volume = g_settings.start_volume;
-	if (g_settings.hdmi_cec_volume)
-		g_settings.current_volume = 100;
 	g_settings.audio_volume_percent_ac3 = configfile.getInt32("audio_volume_percent_ac3", 100);
 	g_settings.audio_volume_percent_pcm = configfile.getInt32("audio_volume_percent_pcm", 100);
 
@@ -1647,6 +1649,18 @@ void CNeutrinoApp::upgradeSetup(const char * fname)
 		g_settings.personalize[SNeutrinoSettings::P_MAIN_SHELL] = configfile.getInt32("personalize_scripts", g_settings.personalize[SNeutrinoSettings::P_MAIN_SHELL]);
 		configfile.deleteKey("personalize_scripts");
 	}
+	if (g_settings.version_pseudo < "20261214230000")
+	{
+		/* With the CEC volume control set, the level saved could be the
+		   device's: 100 from the start, after a volume key what the device
+		   reported, 0 when it reported nothing. The box's own level, which
+		   it keeps now and falls back to while the device does not answer,
+		   starts from the default where it is 100 or 0, unless a start
+		   volume is set; any other level is kept. */
+		if (configfile.getInt32("hdmi_cec_volume", 0) && g_settings.start_volume < 0 &&
+		    (g_settings.current_volume == 0 || g_settings.current_volume == 100))
+			g_settings.current_volume = 75;
+	}
 
 	setSettingsText(g_settings.version_pseudo, NEUTRINO_VERSION_PSEUDO);
 	configfile.setString("version_pseudo", g_settings.version_pseudo);
@@ -1742,7 +1756,7 @@ void CNeutrinoApp::saveSetup(const char *fname)
 	configfile.setInt32("hdmi_cec_volume", g_settings.hdmi_cec_volume);
 
 	// volume
-	configfile.setInt32( "current_volume", g_settings.current_volume );
+	configfile.setInt32( "current_volume", CVolume::ownVolume() );
 	configfile.setInt32("current_volume_step", g_settings.current_volume_step);
 	configfile.setInt32( "start_volume", g_settings.start_volume );
 	configfile.setInt32("audio_volume_percent_ac3", g_settings.audio_volume_percent_ac3);
@@ -3662,33 +3676,79 @@ static bool saveNeutrinoSettings()
 }
 
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
-/* What the television asks of the box over CEC (from neutrino-tangos evo). Called
-   on the CEC thread, so it only posts: a standby change that leaves the television
-   as it is, since the television made the change itself. */
+/* What the television asks of the box over CEC. Called on the CEC thread, which
+   starts before the facade is set up and may still run while the program
+   closes, so it only hands the event to the main loop, through the post that
+   finds no input once the input is gone. */
 static void cecEvent(int event)
 {
+	CNeutrinoApp::postToScreens(NeutrinoMessages::EVT_HDMI_CEC_REQUEST, (neutrino_msg_data_t) event);
+}
+
+/* A request may have waited, behind a plugin among others, and the television
+   may have switched back to the box, gone to standby or come on since. */
+static bool cecRequestHolds(int event)
+{
+	if (videoDecoder->IsCECEventCurrent(event))
+		return true;
+	printf("[neutrino] CEC: the television's request (event %d) no longer holds\n", event);
+	return false;
+}
+
+/* Whether the box follows the television to standby. Asked when the request
+   comes and again when the standby it posted comes, which may have waited
+   meanwhile, held back by a bouquet editor among others. */
+static bool cecSleepFollowed()
+{
+	return g_settings.hdmi_cec_mode != VIDEO_HDMI_CEC_MODE_OFF && g_settings.hdmi_cec_sleep
+		&& cecRequestHolds(VIDEO_HDMI_CEC_EVENT_SLEEP);
+}
+
+/* The same on the main loop, which changes the CEC settings. Standby changes
+   the way the remote's power key makes it, the television kept as it is, as
+   it made the change itself. Going to standby is not refused while a plugin
+   runs, as a standby asked for through coreapi is: the television is off
+   already or shows another source. A compiled plugin holds the request until
+   it returns. A script's window hands it on at once but stays open, as the
+   bindings drop the answer that closes windows, and the standby comes with
+   the script's next read of its input. */
+static int cecRequest(int event)
+{
+	/* The device volume and mute go to began or stopped answering. First, as
+	   the link and the route follow the settings that reached libstb-hal,
+	   not the ones saved; leaving standby takes it up itself. */
+	if (event == VIDEO_HDMI_CEC_EVENT_AUDIO)
+	{
+		if (CNeutrinoApp::getInstance()->getMode() != NeutrinoModes::mode_standby)
+			CVolume::followCecAnswer(false);
+		return messages_return::handled;
+	}
 	if (g_settings.hdmi_cec_mode == VIDEO_HDMI_CEC_MODE_OFF)
-		return;
+		return messages_return::handled;
 	switch (event)
 	{
 		case VIDEO_HDMI_CEC_EVENT_WAKEUP:
 		case VIDEO_HDMI_CEC_EVENT_POWER:
-			if (g_settings.hdmi_cec_wakeup)
+			if (g_settings.hdmi_cec_wakeup && cecRequestHolds(event))
 			{
 				printf("[neutrino] CEC: the television asks to wake up (event %d)\n", event);
-				coreapi::system::standbyFromTelevision(false);
+				g_RCInput->postMsg(NeutrinoMessages::STANDBY_OFF, NeutrinoStandby::leave_tv);
 			}
 			break;
 		case VIDEO_HDMI_CEC_EVENT_SLEEP:
-			if (g_settings.hdmi_cec_sleep)
+			if (cecSleepFollowed())
 			{
-				printf("[neutrino] CEC: the television switched away, going to standby\n");
-				coreapi::system::standbyFromTelevision(true);
+				printf("[neutrino] CEC: the television switched away or went to standby, going to standby\n");
+				// marked as the television's, so that the standby asks again
+				g_RCInput->postMsg(NeutrinoMessages::STANDBY_ON, NeutrinoStandby::tv_sleep);
+				// open windows close first, as for the power key
+				return messages_return::cancel_all | messages_return::handled;
 			}
 			break;
 		default:
 			break;
 	}
+	return messages_return::handled;
 }
 #endif
 
@@ -4189,8 +4249,7 @@ TIMER_STOP("################################## after all #######################
 	// Last of all, as before: the checks reach out over the network.
 	coreapi::startUpdateChecks();
 
-	xmltv_xml_readepg();
-	xmltv_xml_auto_readepg();
+	xmltv_readepg_delayed();
 
 #if ENABLE_PIP && (BOXMODEL_HD51 || BOXMODEL_BRE2ZE4K || BOXMODEL_H7 || BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K)
 	if (g_info.hw_caps->can_pip)
@@ -4292,15 +4351,15 @@ void CNeutrinoApp::RealRun()
 		setupWaitingFonts();
 		/* What waited for the string inputs, taken up here if nothing took
 		   it up before, where no screen of this loop is open, and before
-		   luaclient scripts are let in. */
+		   client scripts (luaclient and pyclient) are let in. */
 		if (!CStringInputOpen::any())
 			carryWaitingSettings();
 		/* Back at the top, with no screen open: what a screen drew from
 		   the plugin list is gone with the screen. Taken up before UnBlock
-		   lets luaclient and Python scripts in: from there until Block a
-		   script runs on a thread of its own, reads the remote and paints,
-		   and a player a shift opens would run beside it for as long as the
-		   shift is watched. */
+		   lets client scripts (luaclient and pyclient) in: from there until
+		   Block a script runs on a thread of its own, reads the remote and
+		   paints, and a player a shift opens would run beside it for as
+		   long as the shift is watched. */
 		if (plugins_reload_pending) {
 			plugins_reload_pending = false;
 			if (g_Plugins)
@@ -5122,6 +5181,79 @@ coreapi::Status coreapi::boxRecordings(coreapi::RecordingList &out)
 	return coreapi::Status::Ok;
 }
 
+/* The XMLTV guide is read this long after start, wake-up or the start of a
+   web channel: a web channel fills its buffer in this time, and the download
+   and parsing of a large guide starve it on a slow box (HD1). */
+#define XMLTV_READ_DELAY_SEC 25
+/* A read put off by web channels started one after another happens this
+   long after it was asked for at the latest. */
+#define XMLTV_READ_MAX_DELAY_SEC 90
+/* A delay timer that has not come this long after it was due is lost. */
+#define XMLTV_TIMER_LOST_SEC 2
+
+void CNeutrinoApp::xmltv_arm_timer(int sec)
+{
+	if (xmltv_delay_timer)
+		g_RCInput->killTimer(xmltv_delay_timer);
+	if (sec < 1)
+		sec = 1;
+	xmltv_delay_timer = g_RCInput->addTimer((uint64_t)sec * 1000 * 1000, true);
+	xmltv_delay_due = time_monotonic() + sec;
+}
+
+/* A message loop that does not pass timers on (file playback) can take the
+   event of the delay timer, and the read would wait for good. A timer that
+   has not come a little after it was due is taken as lost and dropped: a
+   read asked for now then gets a timer of its own, and the hourly read goes
+   ahead. Taking a timer that is only late for lost costs a new timer or a
+   read now, no read. Returns whether it dropped one. */
+bool CNeutrinoApp::xmltv_drop_lost_timer(time_t now)
+{
+	if (!xmltv_delay_timer || now <= xmltv_delay_due + XMLTV_TIMER_LOST_SEC)
+		return false;
+	g_RCInput->killTimer(xmltv_delay_timer);
+	printf("[xmltv] timer of the delayed epg read lost, dropped\n");
+	return true;
+}
+
+void CNeutrinoApp::xmltv_readepg_delayed(int delay)
+{
+	if (!g_RCInput) {
+		xmltv_xml_readepg();
+		xmltv_xml_auto_readepg();
+		return;
+	}
+	if (delay < 0)
+		delay = XMLTV_READ_DELAY_SEC;
+	/* The channel of the start or wake-up starts now: the read waits its
+	   full delay, also where an older request still waited. */
+	xmltv_delay_deadline = time_monotonic() + XMLTV_READ_MAX_DELAY_SEC;
+	int sec = std::min(delay, XMLTV_READ_MAX_DELAY_SEC);
+	xmltv_arm_timer(sec);
+	printf("[xmltv] epg read in %d s (at the latest in %d s)\n", sec, XMLTV_READ_MAX_DELAY_SEC);
+}
+
+/* A web channel started: a read still waiting is put off again, as far as
+   its deadline allows. One under way cannot be stopped from here. */
+void CNeutrinoApp::xmltv_webtv_started()
+{
+	time_t now = time_monotonic();
+	xmltv_last_webtv_start = now;
+	if (!xmltv_delay_timer || !g_RCInput)
+		return;
+	if (xmltv_drop_lost_timer(now)) {
+		/* the read it stood for never happened */
+		xmltv_readepg_delayed();
+		return;
+	}
+	int left = (int)(xmltv_delay_deadline - now);
+	if (left <= 0)
+		return;
+	int sec = std::min(XMLTV_READ_DELAY_SEC, left);
+	xmltv_arm_timer(sec);
+	printf("[xmltv] web channel started, epg read put off to %d s\n", sec);
+}
+
 int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 {
 	/* Whether this came straight from the main loop, taken first and cleared,
@@ -5145,6 +5277,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	if(msg == NeutrinoMessages::EVT_WEBTV_RESTART) {
 		t_channel_id chid = *(t_channel_id *) data;
 		printf("EVT_WEBTV_RESTART: %" PRIx64 "\n", chid);
+		if (mode == NeutrinoModes::mode_webtv || mode == NeutrinoModes::mode_webradio)
+			xmltv_webtv_started();
 		if (mode != NeutrinoModes::mode_webtv && mode != NeutrinoModes::mode_webradio) {
 			delete [] (unsigned char*) data;
 		} else if (CMoviePlayerGui::getInstance().RestartLastWebtv(chid)) {
@@ -5166,6 +5300,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		if (mode == NeutrinoModes::mode_standby) {
 			delete [] (unsigned char*) data;
 		} else {
+			xmltv_webtv_started();
 			CZapitChannel * cc = CZapit::getInstance()->GetCurrentChannel();
 			if (cc && (chid == cc->getChannelID())) {
 				/* Four places post this event: zapit's same-channel stop
@@ -5283,6 +5418,19 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			tryDeferredDeepStandby();
 			return messages_return::handled;
 		}
+		if(xmltv_delay_timer && data == xmltv_delay_timer) {
+			xmltv_delay_timer = 0;
+			/* As the hourly read: in standby only where the EPG scan
+			   runs in standby. Waking asks for the read again. */
+			if (mode == NeutrinoModes::mode_standby && !(g_settings.epg_scan_mode & EPG_SCAN_MODE_STANDBY)) {
+				printf("[xmltv] delayed epg read skipped in standby\n");
+				return messages_return::handled;
+			}
+			printf("[xmltv] delayed epg read\n");
+			xmltv_xml_readepg();
+			xmltv_xml_auto_readepg();
+			return messages_return::handled;
+		}
 		if(webchannels_retry_timer && data == webchannels_retry_timer) {
 			webchannels_retry_timer = 0;
 			queueChannelReload([this]() -> bool {
@@ -5296,9 +5444,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 				   lists that failed at boot are where the XMLTV sources of
 				   their channels are named (tvg-url, xmltv=), so the read at
 				   boot had none of them, and a network that was not up then
-				   failed the sources named by hand as well. */
-				xmltv_xml_readepg();
-				xmltv_xml_auto_readepg();
+				   failed the sources named by hand as well. Through the
+				   delay, as at boot: a web channel may be starting now. */
+				xmltv_readepg_delayed();
 				return true;
 			});
 			return messages_return::handled;
@@ -5454,16 +5602,22 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 #endif
 		}
 		else {
+			// to the device only while it answers
+			CVolume::followCecAnswer(false);
 			//mute
 			g_audioMute->AudioMute(!current_muted, true);
 		}
 		return messages_return::handled;
 	}
 	else if( msg == CRCInput::RC_mute_on ) {
+		if (mode != NeutrinoModes::mode_standby)
+			CVolume::followCecAnswer(false);
 		g_audioMute->AudioMute(true, true);
 		return messages_return::handled;
 	}
 	else if( msg == CRCInput::RC_mute_off ) {
+		if (mode != NeutrinoModes::mode_standby)
+			CVolume::followCecAnswer(false);
 		g_audioMute->AudioMute(false, true);
 		return messages_return::handled;
 	}
@@ -5883,8 +6037,12 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::STANDBY_ON ) {
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+		if (data == NeutrinoStandby::tv_sleep && !cecSleepFollowed())
+			return messages_return::handled;
+#endif
 		if( mode != NeutrinoModes::mode_standby ) {
-			standbyMode( true, false, data == NeutrinoStandby::leave_tv );
+			standbyMode( true, false, data == NeutrinoStandby::leave_tv || data == NeutrinoStandby::tv_sleep );
 		}
 		g_RCInput->clearRCMsg();
 		return messages_return::handled;
@@ -6181,6 +6339,11 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 //		ShowHint(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(LOCALE_EXTRA_ZAPIT_SDT_CHANGED),
 //				CMsgBox::mbrBack,CMsgBox::mbBack, NEUTRINO_ICON_INFO);
 	}
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+	else if (msg == NeutrinoMessages::EVT_HDMI_CEC_REQUEST) {
+		return cecRequest((int) data);
+	}
+#endif
 	else if (msg == NeutrinoMessages::EVT_SET_MUTE) {
 		g_audioMute->AudioMute((int)data, true);
 		return messages_return::handled;
@@ -6197,6 +6360,19 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		if (mode == NeutrinoModes::mode_standby && !(g_settings.epg_scan_mode & EPG_SCAN_MODE_STANDBY))
 			return messages_return::handled;
 		printf("CNeutrinoApp::handleMsg: reload xmltv epg\n");
+		/* A read still waiting does it. Shortly after the start of a web
+		   channel the read waits until that channel has filled its buffer. */
+		if (xmltv_delay_timer && !xmltv_drop_lost_timer(time_monotonic())) {
+			printf("[xmltv] hourly reload: delayed read pending\n");
+			return messages_return::handled;
+		}
+		if (xmltv_last_webtv_start && g_RCInput) {
+			int since = (int)(time_monotonic() - xmltv_last_webtv_start);
+			if (since < XMLTV_READ_DELAY_SEC) {
+				xmltv_readepg_delayed(XMLTV_READ_DELAY_SEC - since);
+				return messages_return::handled;
+			}
+		}
 		xmltv_xml_readepg();
 		xmltv_xml_auto_readepg();
 		return messages_return::handled;
@@ -6848,6 +7024,8 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 			g_Sectionsd->setPauseScanning(false);
 			if (access("/tmp/.standby", F_OK) == 0)
 				unlink("/tmp/.standby");
+			// the device may have come or gone while the box stood by
+			CVolume::followCecAnswer(false);
 			StartSubtitles();
 			lockStandbyCall = false;
 			return;
@@ -6994,11 +7172,10 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 
 		g_Sectionsd->setPauseScanning(false);
 
-		/* The XMLTV guide at once, and not at the next hour: where it was not
+		/* The XMLTV guide soon, and not at the next hour: where it was not
 		   read in standby, a source with a few hours of guide is empty by
-		   now. */
-		xmltv_xml_readepg();
-		xmltv_xml_auto_readepg();
+		   now. Not at once, as the zap above starts the channel now. */
+		xmltv_readepg_delayed();
 
 		InfoClock->enableInfoClock(true);
 		InfoIcons->enableInfoIcons(true); // InfoIcons
@@ -7008,6 +7185,8 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 			unlink("/tmp/.standby");
 
 		g_audioMute->enableMuteIcon(true);
+		// the device may have come or gone while the box slept
+		CVolume::followCecAnswer(false);
 		g_audioMute->AudioMute(current_muted, true);
 		StartSubtitles();
 
@@ -7408,6 +7587,29 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 
 			for(int i = 3; i < 256; i++)
 				close(i);
+
+#if !HAVE_CST_HARDWARE
+			/* The new image does not pass through the script that starts
+			   neutrino. That script hands a positive hal_debug on as
+			   HAL_DEBUG and sets NEUTRINO_HAL_DEBUG_FROM_SETTINGS beside it;
+			   a HAL_DEBUG it finds in the environment it keeps. The same here:
+			   a HAL_DEBUG without that mark stays as it is, otherwise the new
+			   image gets the mask the settings hold now, so a change in the
+			   menu takes effect with this restart. */
+			if (!getenv("HAL_DEBUG") || getenv("NEUTRINO_HAL_DEBUG_FROM_SETTINGS"))
+			{
+				if (g_settings.hal_debug > 0)
+				{
+					setenv("HAL_DEBUG", to_string(g_settings.hal_debug).c_str(), 1);
+					setenv("NEUTRINO_HAL_DEBUG_FROM_SETTINGS", "1", 1);
+				}
+				else
+				{
+					unsetenv("HAL_DEBUG");
+					unsetenv("NEUTRINO_HAL_DEBUG_FROM_SETTINGS");
+				}
+			}
+#endif
 
 			execvp(global_argv[0], global_argv); // no return if successful
 

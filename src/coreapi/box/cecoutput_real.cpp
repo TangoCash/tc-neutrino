@@ -22,6 +22,8 @@
 
 #include "coreapi/box/apply_cec.h"
 
+#include <driver/cecvolume.h>
+
 #include <video_hal.h>
 
 extern cVideo *videoDecoder;
@@ -35,11 +37,12 @@ namespace
 class RealCecLink : public CecLink
 {
 	public:
+		// Volume and mute follow the link the mode leaves.
 		Status setMode(int mode)
 		{
 			if (!videoDecoder)
 				return Status::Internal;
-			videoDecoder->SetCECMode((VIDEO_HDMI_CEC_MODE) mode);
+			cecVolumeFollowLink(videoDecoder->SetCECMode((VIDEO_HDMI_CEC_MODE) mode));
 			return Status::Ok;
 		}
 
@@ -74,6 +77,8 @@ class RealCecLink : public CecLink
 			if (!videoDecoder)
 				return Status::Internal;
 			videoDecoder->SetAudioDestination(destination);
+			// over the link the mode left
+			cecVolumeFollowRoute();
 			return Status::Ok;
 #else
 			(void) destination;

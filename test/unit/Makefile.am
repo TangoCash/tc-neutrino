@@ -167,6 +167,13 @@ coreapi_tests_SOURCES = \
 	system/test_name_ending.cpp \
 	system/test_listedfetch.cpp \
 	system/test_download_whole.cpp \
+	system/test_typedname.cpp \
+	system/test_screenshotname.cpp \
+	system/test_plugincfgname.cpp \
+	system/test_safemkdir.cpp \
+	system/test_fileext.cpp \
+	system/test_shellword.cpp \
+	system/test_recordname.cpp \
 	driver/test_postmsg.cpp \
 	driver/test_eventframe.cpp \
 	driver/test_tsaudiotype.cpp \
@@ -195,6 +202,7 @@ coreapi_tests_SOURCES = \
 	timerd/test_timerwake.cpp \
 	timerd/test_timerepg.cpp \
 	lib/timerdclient/test_timerdannounce.cpp \
+	lib/timerdclient/test_timerdclient.cpp \
 	coreapi/test_storage.cpp \
 	coreapi/test_storagedisks.cpp \
 	coreapi/test_shelltable.cpp \
@@ -227,6 +235,7 @@ coreapi_tests_SOURCES = \
 	gui/test_settingactive.cpp \
 	gui/test_settingfollow.cpp \
 	gui/test_yaftreap.cpp \
+	eitd/test_dvbstring.cpp \
 	httpd/test_server.cpp \
 	support/test_httpclient.cpp \
 	coreapi/test_httpstatus.cpp \
@@ -311,6 +320,9 @@ coreapi_tests_SOURCES = \
 # timerepg.o, the moment a recording's guide event is looked up at, is the other.
 # reap.o is how the terminal collects its own child, linked so the cases
 # drive the object the program runs; it needs nothing but the C library.
+# edvbstring.o is the conversion of DVB text to UTF-8, plain code over its own
+# tables, linked likewise. Where the Freesat guide is built in, it calls the
+# decoder in SIutils.o, which needs nothing but the C library either.
 # helpers.o carries the spawn helper the shipped program uses, so the case that
 # pins what it does with an ampersand drives that object and not a copy. debug.o,
 # the json archive and the network library are what it needs besides;
@@ -333,8 +345,9 @@ coreapi_tests_SOURCES = \
 # the connection library after it.
 # The network library answers the address an interface choice shows and the
 # host name and default route helpers.o reads.
-# libutil answers the pseudo terminal helpers.o opens; a C library before 2.34
-# keeps it outside libc.
+# libutil answers the pseudo terminal helpers.o opens, and libdl answers
+# dlsym(), by which cases reach the real fork(), open() and fchmod() behind
+# their stand-ins; glibc before 2.34 keeps both outside libc.
 # The UPnP client parses its answers with the XML tree library, so it comes
 # before that.
 coreapi_tests_LDADD = \
@@ -345,7 +358,10 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/system/helpers.o \
 	$(top_builddir)/src/system/httptool.o \
 	$(top_builddir)/src/system/remotetimer.o \
+	$(top_builddir)/src/system/recordname.o \
 	$(top_builddir)/src/gui/widget/yaft/reap.o \
+	$(top_builddir)/src/eitd/edvbstring.o \
+	$(top_builddir)/src/eitd/SIutils.o \
 	$(top_builddir)/src/timerd/timerwake.o \
 	$(top_builddir)/src/timerd/timerepg.o \
 	$(top_builddir)/src/system/debug.o \
@@ -371,6 +387,7 @@ coreapi_tests_LDADD = \
 	-ljpeg \
 	-lz \
 	-lutil \
+	-ldl \
 	-lpthread
 
 # The cases mostly wait on timeouts rather than compute, so the suite runs as
@@ -408,6 +425,12 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/pha
 	scan/check-channellist-invalidation.sh \
 	scan/check-lock-counts-rebuilt.sh \
 	scan/check-webtv-age.sh \
+	scan/check-locale-work.sh \
+	scan/check-button-label-defaults.sh \
+	scan/check-timerd-response-zeroed.sh \
+	scan/check-timerd-config-copies.sh \
+	scan/check-erase-decrement.sh \
+	scan/check-script-screenshot.sh \
 	scan/check-listed-guides.sh \
 	scan/check-timer-stop-saved.sh \
 	scan/check-record-shutdown.sh \
@@ -428,6 +451,7 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/pha
 	scan/check-bouquet-rename.sh scan/check-zapit-write-checked.sh \
 	scan/check-opkg-menu-items.sh \
 	scan/check-locale-catalog.sh \
+	scan/check-locale-work.sh \
 	scan/check-python-module-surface.sh scan/fixtures/python-import-unknown.py \
 	scan/fixtures/python-import-unknown-bracketed.py \
 	scan/check-bouquet-save-atomic.sh \
@@ -627,6 +651,12 @@ SCAN_CHECKS = \
 	scan-channellist-invalidation \
 	scan-lock-counts-rebuilt \
 	scan-webtv-age \
+	scan-locale-work \
+	scan-button-label-defaults \
+	scan-timerd-response-zeroed \
+	scan-timerd-config-copies \
+	scan-erase-decrement \
+	scan-script-screenshot \
 	scan-listed-guides \
 	scan-timer-stop-saved \
 	scan-record-shutdown \
@@ -841,6 +871,24 @@ scan-lock-counts-rebuilt:
 
 scan-webtv-age:
 	@$(SHELL) $(srcdir)/scan/check-webtv-age.sh $(top_srcdir)
+
+scan-locale-work:
+	@$(SHELL) $(srcdir)/scan/check-locale-work.sh $(top_srcdir)
+
+scan-button-label-defaults:
+	@$(SHELL) $(srcdir)/scan/check-button-label-defaults.sh $(top_srcdir)
+
+scan-timerd-response-zeroed:
+	@$(SHELL) $(srcdir)/scan/check-timerd-response-zeroed.sh $(top_srcdir)
+
+scan-timerd-config-copies:
+	@$(SHELL) $(srcdir)/scan/check-timerd-config-copies.sh $(top_srcdir)
+
+scan-erase-decrement:
+	@$(SHELL) $(srcdir)/scan/check-erase-decrement.sh $(top_srcdir)
+
+scan-script-screenshot:
+	@$(SHELL) $(srcdir)/scan/check-script-screenshot.sh $(top_srcdir)
 
 scan-listed-guides:
 	@$(SHELL) $(srcdir)/scan/check-listed-guides.sh $(top_srcdir)

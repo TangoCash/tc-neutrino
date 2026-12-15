@@ -127,7 +127,7 @@ extern CBouquetManager *g_bouquetManager;
 #define RC_DEVICE_FALLBACK "/dev/input/event1"
 #endif
 
-#elif BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS
+#elif BOXMODEL_MULTIBOX || BOXMODEL_MULTIBOXSE || BOXMODEL_OSMIO4K || BOXMODEL_OSMIO4KPLUS || BOXMODEL_OSMINI4K
 #ifndef RC_DEVICE
 #define RC_DEVICE "/dev/input/event0"
 #endif
@@ -2146,16 +2146,17 @@ void CControlAPI::SendFoundEvents(CyhookHandler *hh, bool xml_format)
 	{
 		std::map<t_channel_id, t_channel_id>::iterator map_it;
 		CChannelEventList::iterator e;
-		for (e = evtlist.begin(); e != evtlist.end(); ++e)
+		for (e = evtlist.begin(); e != evtlist.end(); )
 		{
 			map_it = ch_id_map.find(e->channelID);
 			if (map_it != ch_id_map.end())
 			{
 				e->channelID = map_it->second;//map channelID48 to channelID
+				++e;
 			}
 			else
 			{
-				evtlist.erase(e--);// remove event for not found channels in channelList
+				e = evtlist.erase(e);// remove event for not found channels in channelList
 			}
 		}
 	}
@@ -2417,16 +2418,6 @@ void CControlAPI::ReloadChannelsCGI(CyhookHandler *hh)
 	CNeutrinoApp::getInstance()->SDTreloadChannels = false;
 	hh->SendOk();
 }
-
-#if defined(SCREENSHOT) || defined(ENABLE_GRAPHLCD)
-/* A picture's name names a file directly in /tmp: no slash, which would
-   lead out of it, and no NUL, which would cut the name short. */
-static bool screenshotNameOk(const std::string &name)
-{
-	return !name.empty() && name.find('/') == std::string::npos
-		&& name.find('\0') == std::string::npos;
-}
-#endif
 
 #ifdef SCREENSHOT
 void CControlAPI::ScreenshotCGI(CyhookHandler *hh)

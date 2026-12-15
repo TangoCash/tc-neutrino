@@ -263,10 +263,10 @@ buildinfo.compiler_flags Compiler flags
 buildinfo.creator Creator
 buildinfo.kernel Kernel version
 buildinfo.menu Build information
-ca_init active CA-System
-ca_init_0 Conax-Card
+ca_init Active CA system
+ca_init_0 Conax card
 ca_init_1 CI module
-ca_init_2 Conax-Card and CI module
+ca_init_2 Conax card and CI module
 cablesetup.provider Cable provider
 camd_control Camd control
 camd_item_cccam_hint CCcam - Softcam
@@ -344,13 +344,13 @@ channellist.show_infobox Show bottom infobox
 channellist.show_res_icon Signalize resolution
 channellist.since since
 channellist.start starts
-ci.check_live_slot Check CI-slot for live-tv use
-ci.clock CI clock (Mhz)
+ci.check_live_slot Check CI slot for live TV use
+ci.clock CI clock
 ci.clock_extra_high extra high
 ci.clock_high high
 ci.clock_normal normal
 ci.delay DVB-CI delay
-ci.empty No CAM in slot
+ci.empty No CI module in slot
 ci.ignore_msg Ignore CA messages
 ci.init_failed CAM init failed
 ci.init_ok CAM init complete
@@ -360,12 +360,12 @@ ci.mode_0 allowed
 ci.mode_1 same transponder only
 ci.mode_2 not allowed
 ci.op Operator profiles
-ci.rec_zapto Zap when recording needs CAM
+ci.rec_zapto Zap when a recording needs the CI module
 ci.removed CAM removed from slot
 ci.reset Reset
 ci.reset_standby Reset after standby
 ci.rpr Relevant PIDs routing
-ci.save_pincode Save pincode
+ci.save_pincode Save the module PIN
 ci.settings Conditional access
 ci.timeout Timeout waiting CI menu ready
 ci.try_decode Try to decode CI channel
@@ -1439,7 +1439,7 @@ menu.hint_channellist_show_infobox Show or hide bottom infobox of channellist
 menu.hint_channellist_show_res_icon Show or hide the icon to signalize resolution
 menu.hint_channellogos_setup Configure global channel logos options
 menu.hint_channels Open channel list
-menu.hint_ci Conditional access menu\nto setup your CI CAM or embeded Conax card
+menu.hint_ci Conditional access menu\nto set up your CI module or embedded Conax card
 menu.hint_ci_mode A CI module often descrambles one channel only. Applies to channels with 'Enable CI': a switch during a CI recording, a stream beside the CI channel on screen
 menu.hint_clock_background Show clock with theme's background color
 menu.hint_clock_mode Switch clock on or off
@@ -1742,7 +1742,7 @@ menu.hint_osd_resolution Change OSD resolution
 menu.hint_osd_timing Show OSD element depending on time set or manually on or off.
 menu.hint_other_fonts Change other font sizes
 menu.hint_parentallock_bouquetmode Unlocked: a lock on a channel or bouquet locks it. Locked: everything is locked and a lock releases. Switching reverses every lock
-menu.hint_parentallock_changepin Change PIN code
+menu.hint_parentallock_changepin The parental PIN of the box, 4 digits. The PIN of a CI module or provider is a separate one
 menu.hint_parentallock_lockage Age from which a programme asks for the PIN. Applies with 'On broadcasted lock' and to web channels with an age in their name, such as '18+'
 menu.hint_parentallock_menu Lock menus with pin code
 menu.hint_parentallock_prompt Never: no prompt. On locked: PIN when switching to a locked channel, in every list. On broadcasted lock: the programme's age rating decides, without one the lock
@@ -2050,7 +2050,7 @@ miscsettings.epg_extendedcache_hint2 be cached? Set in hours.
 miscsettings.epg_head EPG
 miscsettings.epg_max_events Max. Events
 miscsettings.epg_max_events_hint1 How many events should be stored?
-miscsettings.epg_max_events_hint2 normaly 6000, 0 to disable limit
+miscsettings.epg_max_events_hint2 normally 30000, 0 to disable limit
 miscsettings.epg_old_events EPG remove after (hours)
 miscsettings.epg_old_events_hint1 How long will EPG data be stored after they timed out?
 miscsettings.epg_old_events_hint2 Set in hours.
@@ -2569,7 +2569,7 @@ parentallock.changepin_hint1 Enter your new parental lock pin code here!
 parentallock.changetolocked on locked channels and bouquets
 parentallock.defaultlocked locked
 parentallock.defaultunlocked unlocked
-parentallock.head Enter Parental Lock PIN code
+parentallock.head Parental PIN of the box
 parentallock.listedit_pin_hint The channel list can be edited afterwards
 parentallock.lockage lock program
 parentallock.lockage12 from 12 years up
@@ -2579,6 +2579,7 @@ parentallock.lockedchannel Locked sender
 parentallock.lockedprogram Locked program (from %d years up)
 parentallock.menu Menu Security
 parentallock.menu_pin_hint The parental lock menu opens afterwards
+parentallock.moviebrowser_pin_hint The parental lock of the movie browser opens afterwards
 parentallock.never never
 parentallock.onsignal on broadcasted lock
 parentallock.parentallock Parental lock
@@ -3105,6 +3106,7 @@ unit.decimal .
 unit.long.years years
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz MHz
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %

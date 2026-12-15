@@ -339,7 +339,7 @@ channellist.show_res_icon (((T))) Auflösung signalisieren
 channellist.since sinds
 channellist.start start tijd
 ci.check_live_slot (((T))) CI-Slot auf Live-TV Nutzung prüfen
-ci.clock CI kloksnelheid (Mhz)
+ci.clock CI kloksnelheid
 ci.clock_extra_high (((T))) extra hoch
 ci.clock_high (((T))) hoch
 ci.clock_normal (((T))) normal
@@ -2037,7 +2037,7 @@ miscsettings.epg_extendedcache_hint2 EPG omschrijvingen bewaard (Instellen in ur
 miscsettings.epg_head EPG
 miscsettings.epg_max_events Max. programma's
 miscsettings.epg_max_events_hint1 Hoeveel programma's moeten worden opgeslagen?
-miscsettings.epg_max_events_hint2 normaal 6000, 0 om geen limiet in te stellen.
+miscsettings.epg_max_events_hint2 normaal 30000, 0 om geen limiet in te stellen.
 miscsettings.epg_old_events Verwijder EPG informatie na (std.)
 miscsettings.epg_old_events_hint1 Hoe lang wordt EPG informatie bewaard na time-out?
 miscsettings.epg_old_events_hint2 In uren instellen
@@ -3062,6 +3062,7 @@ unit.decimal .
 unit.long.years jaren
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz MHz
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %

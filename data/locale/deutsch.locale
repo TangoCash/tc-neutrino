@@ -344,14 +344,14 @@ channellist.show_infobox Sendungsfenster anzeigen
 channellist.show_res_icon Auflösung signalisieren
 channellist.since seit
 channellist.start Start
-ci.check_live_slot CI-Slot auf Live-TV Nutzung prüfen
-ci.clock CI Takt (Mhz)
+ci.check_live_slot CI-Slot auf Live-TV-Nutzung prüfen
+ci.clock CI-Takt
 ci.clock_extra_high extra hoch
 ci.clock_high hoch
 ci.clock_normal normal
 ci.delay DVB-CI-Verzögerung
-ci.empty Kein CAM im Slot
-ci.ignore_msg CA Meldungen ignorieren
+ci.empty Kein CI-Modul im Slot
+ci.ignore_msg CA-Meldungen ignorieren
 ci.init_failed CAM-Init fehlgeschlagen
 ci.init_ok CAM-Init beendet
 ci.inserted CAM im Slot
@@ -360,12 +360,12 @@ ci.mode_0 erlaubt
 ci.mode_1 nur gleicher Transponder
 ci.mode_2 nicht erlaubt
 ci.op Operator-Profile
-ci.rec_zapto Umschalten bei Aufnahmen mit CAM
+ci.rec_zapto Umschalten bei Aufnahmen mit CI-Modul
 ci.removed CAM entfernt -> Slot
 ci.reset Reset
 ci.reset_standby Reset nach Standby
 ci.rpr Relevant PIDs Routing
-ci.save_pincode Jugendschutz-PIN speichern
+ci.save_pincode PIN des Moduls speichern
 ci.settings Zugangskontrolle
 ci.timeout CAM antwortet nicht
 ci.try_decode Versuche CI-Kanal zu entschlüsseln
@@ -1464,7 +1464,7 @@ menu.hint_epg_cache Maximum in Tagen zukünftiger EPG-Daten
 menu.hint_epg_dir Speicherverzeichnis auf einem externen Datenträger zum Zwischenspeichern von EPG-Daten
 menu.hint_epg_extendedcache Maximum in Stunden, die die EPG-Daten bzw. die Event-Beschreibungen zwischengespeichert werden
 menu.hint_epg_fonts Ändern Sie die Schriftgrößen der EPG-Details
-menu.hint_epg_max_events Maxiale Anzahl der Events im Zwischenspeicher
+menu.hint_epg_max_events Maximale Anzahl der Events im Zwischenspeicher
 menu.hint_epg_old_events Veraltete EPG-Daten werden nach dieser Zeit (in Stunden) verworfen
 menu.hint_epg_read Liest nach einem Neustart die EPG-Daten von einem externen Datenträger und XMLTV ein
 menu.hint_epg_read_frequently Liest die EPG-Daten in regelmäßigen Abständen von einem externen Datenträger und XMLTV ein
@@ -1742,7 +1742,7 @@ menu.hint_osd_resolution Wählen Sie eine OSD-Auflösung
 menu.hint_osd_timing OSD-Element nach Zeitvorgabe oder manuell ein- oder ausblenden.
 menu.hint_other_fonts Ändern Sie andere Schriftgrößen
 menu.hint_parentallock_bouquetmode Nicht gesperrt: Eine Sperre an Sender oder Bouquet sperrt. Gesperrt: Alles ist gesperrt, eine Sperre gibt frei. Umstellen kehrt alle Sperren um
-menu.hint_parentallock_changepin Geben Sie den 4-stelligen PIN-Code ein, der dann ggf. abgefragt wird
+menu.hint_parentallock_changepin Die Jugendschutz-PIN der Box, 4 Ziffern. Die PIN eines CI-Moduls oder Anbieters ist eine eigene
 menu.hint_parentallock_lockage Alter, ab dem eine Sendung nach der PIN fragt. Gilt bei 'Bei gesendeter Vorsperre' und für Web-Sender mit einem Alter im Namen, etwa '18+'
 menu.hint_parentallock_menu Menüs mit PIN Code sichern
 menu.hint_parentallock_prompt Nie: keine Abfrage. Vorgesperrt: PIN beim Umschalten auf gesperrte Sender, in jeder Liste. Gesendete Vorsperre: Die Altersfreigabe der Sendung entscheidet, ohne sie die Sperre
@@ -2050,7 +2050,7 @@ miscsettings.epg_extendedcache_hint2 Sendungsbeschreibung (Angabe in Stunden)
 miscsettings.epg_head EPG
 miscsettings.epg_max_events Max. Events
 miscsettings.epg_max_events_hint1 Wieviele Events sollen max. gespeichert werden?
-miscsettings.epg_max_events_hint2 Standard 6000, 0 (ohne Limit)
+miscsettings.epg_max_events_hint2 Standard 30000, 0 (ohne Limit)
 miscsettings.epg_old_events EPG verwerfen nach (Std.)
 miscsettings.epg_old_events_hint1 Wie lange abgelaufene EPG-Daten aufheben?
 miscsettings.epg_old_events_hint2 Angabe in Stunden
@@ -2569,7 +2569,7 @@ parentallock.changepin_hint1 Geben Sie hier Ihren neuen PIN-Code ein!
 parentallock.changetolocked Bei vorgesperrten Sendern und Bouquets
 parentallock.defaultlocked gesperrt
 parentallock.defaultunlocked nicht gesperrt
-parentallock.head Jugendschutz PIN
+parentallock.head Jugendschutz-PIN der Box
 parentallock.listedit_pin_hint Danach lässt sich die Kanalliste bearbeiten
 parentallock.lockage Sendungen
 parentallock.lockage12 ab 12 Jahren sperren
@@ -2579,6 +2579,7 @@ parentallock.lockedchannel Vorgesperrter Sender
 parentallock.lockedprogram Gesperrtes Programm (FSK ab %d)
 parentallock.menu Sicherheits Menü
 parentallock.menu_pin_hint Danach öffnet sich das Jugendschutz-Menü
+parentallock.moviebrowser_pin_hint Danach öffnet sich der Jugendschutz des Filmbrowsers
 parentallock.never Nie
 parentallock.onsignal Bei gesendeter Vorsperre
 parentallock.parentallock Jugendschutz
@@ -2609,7 +2610,7 @@ personalize.notprotected nein
 personalize.notvisible nicht sichtbar
 personalize.pin PIN
 personalize.pin_in_use PIN-Zugang für Personalisierung
-personalize.pincode Personalisierungs PIN
+personalize.pincode Personalisierungs-PIN
 personalize.pinhint Personalisierungs PIN Code eingeben
 personalize.pinprotect ja
 personalize.pinstatus mit PIN
@@ -3105,6 +3106,7 @@ unit.decimal ,
 unit.long.years Jahre
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz MHz
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %

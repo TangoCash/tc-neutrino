@@ -131,16 +131,34 @@ std::string getPathName(std::string &path);
 std::string getBaseName(std::string &path);
 std::string getFileName(std::string &file);
 std::string getFileExt(std::string &file);
+std::string getUrlExt(const std::string &url);
 std::string getBackupSuffix();
 std::string getNowTimeStr(const char *format);
 std::string trim(std::string &str, const std::string &trimChars = " \n\r\t");
 std::string ltrim(std::string &str, const std::string &trimChars = " \n\r\t");
 std::string rtrim(std::string &str, const std::string &trimChars = " \n\r\t");
+/* v handed to the shell as one word, whatever it holds: in single quotes, a
+   quote in it closed, escaped and opened again. */
+std::string shellWord(const std::string &v);
+/* What is left of a name typed for a file in a known folder: '/' and bytes
+   below 0x20 dropped, spaces at both ends trimmed, then a typed suffix at the
+   end dropped once if suffix is not empty. Empty when nothing is left or
+   nothing but dots. */
+std::string typedFileName(const std::string &typed, const std::string &suffix = std::string());
+/* A picture's name names a file directly in /tmp: no slash, which would
+   lead out of it, and no ASCII control character (a byte below 0x20, a
+   NUL among them, or 0x7f), which would cut the name short or break the
+   lines the capture writes it into. */
+bool screenshotNameOk(const std::string &name);
+/* The plugin a file in a plugin folder describes, by the file's name: the
+   name without its ".cfg" ending. Empty when the name does not end in
+   ".cfg", like a copy such as "x.cfg.bak" or "x.cfg~", or when nothing
+   stands before the ending. */
+std::string pluginCfgName(const std::string &file);
 std::string cutString(const std::string str, int msgFont, const int width);
 std::string strftime(const char *format, const struct tm *tm);
 std::string strftime(const char *format, time_t when, bool gm = false);
 time_t toEpoch(std::string &date);
-const char *cstr_replace(const char *search, const char *replace, const char *text);
 std::string &str_replace(const std::string &search, const std::string &replace, std::string &text, size_t start_pos = 0);
 std::string &htmlEntityDecode(std::string &text);
 const char *neutrinoMode_to_string(int mode);

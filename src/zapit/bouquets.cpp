@@ -1232,7 +1232,8 @@ void CBouquetManager::loadWebchannels(int mode)
 			continue;
 		}
 
-		std::string extension = getFileExt(filename);
+		// a list of the box by its file name, any other by its address
+		std::string extension = filename.compare(0, 1, "/") == 0 ? getFileExt(filename) : getUrlExt(filename);
 		std::string tmp_name = randomFile(extension, LOGODIR_TMP);
 		bool remove_tmp = false;
 		bool ok = true;
@@ -1447,8 +1448,9 @@ void CBouquetManager::loadWebchannels(int mode)
 				{
 					infile.getline(cLine, sizeof(cLine));
 					// remove CR
-					if(cLine[strlen(cLine) - 1] == '\r')
-						cLine[strlen(cLine) - 1] = 0;
+					size_t len = strlen(cLine);
+					if (len > 0 && cLine[len - 1] == '\r')
+						cLine[len - 1] = 0;
 					std::string strLine = cLine;
 
 					if (strLine.empty())

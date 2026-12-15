@@ -593,8 +593,10 @@ int safe_mkdir(const char *path)
 {
 	struct statfs s;
 	size_t l = strlen(path);
-	char d[l];
-	safe_strncpy(d, path, l);
+	/* Room for the whole path and its terminator; the parent with the dot
+	   and the terminator appended below is never longer. */
+	char d[l + 1];
+	memcpy(d, path, l + 1);
 
 	// skip trailing slashes
 	while (l > 0 && d[l - 1] == '/')
@@ -843,11 +845,32 @@ std::string getFileName(std::string &file)
 	return _getPathName(file, ".");
 }
 
+// what follows the last dot of a path's last part, nothing without one
+static std::string endingOf(const std::string &part)
+{
+	const std::string::size_type dot = part.find_last_of('.');
+	if (dot == std::string::npos)
+		return "";
+	return part.substr(dot + 1);
+}
+
 std::string getFileExt(std::string &file)
 {
-	std::string f = file;
-	f = _getPathName(f, "?");
-	return _getBaseName(f, ".");
+	// the last part of the path; a '?' ends it, as a file named after an
+	// address keeps the address's query in its name, and a '#' is part of it
+	const std::string name = file.substr(file.find_last_of('/') + 1);
+	return endingOf(name.substr(0, name.find('?')));
+}
+
+std::string getUrlExt(const std::string &url)
+{
+	// the path ends at the first '?' or '#' and starts at the first '/'
+	// behind the host, which follows the scheme's "://" where there is one
+	const std::string address = url.substr(0, url.find_first_of("?#"));
+	const std::string::size_type scheme = address.find("://");
+	if (address.find('/', scheme == std::string::npos ? 0 : scheme + 3) == std::string::npos)
+		return "";
+	return endingOf(address.substr(address.find_last_of('/') + 1));
 }
 
 std::string getBackupSuffix()
@@ -884,6 +907,72 @@ std::string rtrim(std::string &str, const std::string &trimChars)
 {
 	str.erase(str.find_last_not_of(trimChars) + 1);
 	return str;
+}
+
+std::string shellWord(const std::string &v)
+{
+	std::string out = "'";
+	for (size_t i = 0; i < v.size(); ++i)
+	{
+		if (v[i] == '\'')
+			out += "'\\''";
+		else
+			out += v[i];
+	}
+	return out + "'";
+}
+
+std::string typedFileName(const std::string &typed, const std::string &suffix)
+{
+	/* A '/' would put the file outside the folder the name is typed for,
+	 * a control character makes the name unreadable in a file list. */
+	std::string clean;
+	for (size_t i = 0; i < typed.size(); i++) {
+		const char c = typed[i];
+		if (c == '/' || (unsigned char)c < 0x20)
+			continue;
+		clean += c;
+	}
+
+	const size_t first = clean.find_first_not_of(' ');
+	const size_t last = clean.find_last_not_of(' ');
+	if (first == std::string::npos)
+		clean.clear();
+	else
+		clean = clean.substr(first, last - first + 1);
+
+	/* The caller appends its suffix itself: a typed one would come twice,
+	 * <name>.m3u.m3u. */
+	if (!suffix.empty() && clean.size() >= suffix.size() &&
+	    clean.compare(clean.size() - suffix.size(), suffix.size(), suffix) == 0)
+		clean.erase(clean.size() - suffix.size());
+
+	/* A name of nothing but dots would name the folder itself, its parent
+	 * or a hidden file, and reads as punctuation in a list. Treat it like
+	 * an empty name. */
+	if (clean.find_first_not_of('.') == std::string::npos)
+		clean.clear();
+
+	return clean;
+}
+
+bool screenshotNameOk(const std::string &name)
+{
+	if (name.empty() || name.find('/') != std::string::npos)
+		return false;
+	for (size_t i = 0; i < name.size(); i++)
+		if ((unsigned char) name[i] < 0x20 || name[i] == 0x7f)
+			return false;
+	return true;
+}
+
+std::string pluginCfgName(const std::string &file)
+{
+	static const std::string ending(".cfg");
+	if (file.size() <= ending.size()
+	    || file.compare(file.size() - ending.size(), ending.size(), ending) != 0)
+		return std::string();
+	return file.substr(0, file.size() - ending.size());
 }
 
 std::string cutString(const std::string str, int msgFont, const int width)
@@ -963,62 +1052,6 @@ std::string &str_replace(const std::string &search, const std::string &replace, 
 		startPos = text.find(search, startPos + replace.length());
 	}
 	return text;
-}
-
-/*
- * ported from:
- * https://stackoverflow.com/questions/779875/what-is-the-function-to-replace-string-in-c
- *
- * You must delete the result if result is non-NULL
- */
-const char *cstr_replace(const char *search, const char *replace, const char *text)
-{
-	const char *result;	// the return string
-	const char *ins;	// the next insert point
-	char *tmp;		// varies
-	int len_search;		// length of search (the string to remove)
-	int len_replace;	// length of replace (the string to replace search with)
-	int len_front;		// distance between search and end of last search
-	int count;		// number of replacements
-
-	// sanity checks and initialization
-	if (!text || !search)
-		return NULL;
-	len_search = strlen(search);
-	if (len_search == 0)
-		return NULL; // empty search causes infinite loop during count
-	if (!replace)
-		replace = "";
-	len_replace = strlen(replace);
-
-	// count the number of replacements needed
-	ins = text;
-	for (count = 0; (tmp = (char *)strstr(ins, search)); ++count)
-		ins = tmp + len_search;
-
-	int len_tmp = strlen(text) + (len_replace - len_search) * count + 1;
-	tmp = new char[len_tmp];
-	memset(tmp, '\0', len_tmp);
-	result = (const char *)tmp;
-
-	if (!result)
-		return NULL;
-
-	// first time through the loop, all the variable are set correctly
-	// from here on,
-	//    tmp points to the end of the result string
-	//    ins points to the next occurrence of search in text
-	//    text points to the remainder of text after "end of search"
-	while (count--)
-	{
-		ins = strstr(text, search);
-		len_front = ins - text;
-		tmp = strncpy(tmp, text, len_front) + len_front;
-		tmp = strncpy(tmp, replace, len_replace) + len_replace;
-		text += len_front + len_search; // move to next "end of search"
-	}
-	safe_strncpy(tmp, text, strlen(text));
-	return result;
 }
 
 std::string &htmlEntityDecode(std::string &text)
@@ -2082,9 +2115,8 @@ std::string downloadUrlToRandomFile(std::string url, std::string directory, unsi
 {
 	if (strstr(url.c_str(), "://"))
 	{
-		// an address without a dot gives a name without an ending
-		const std::string::size_type dot = url.find_last_of(".");
-		std::string file = randomFile(dot == std::string::npos ? std::string() : url.substr(dot + 1), directory, length);
+		// a last path part without a dot gives a name without an ending
+		std::string file = randomFile(getUrlExt(url), directory, length);
 		if (downloadListedUrl(url, file, " ", timeout))
 			return file;
 	}
@@ -2104,11 +2136,11 @@ std::string downloadUrlToLogo(std::string url, std::string directory, t_channel_
 		snprintf(strChnId, 16, "%llx", channel_id & 0xFFFFFFFFFFFFULL);
 		strChnId[15] = '\0';
 
-		// an address without a dot gives a name without an ending
+		// a last path part without a dot gives a name without an ending
 		std::string file = directory + "/" + strChnId;
-		const std::string::size_type dot = url.find_last_of(".");
-		if (dot != std::string::npos)
-			file += url.substr(dot);
+		const std::string ext = getUrlExt(url);
+		if (!ext.empty())
+			file += "." + ext;
 		if (file_exists(file))
 			return file;
 		if (downloadListedUrl(url, file, " ", timeout))

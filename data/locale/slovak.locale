@@ -339,7 +339,7 @@ channellist.show_res_icon Signalizovať rozlíšenie
 channellist.since odkedy
 channellist.start spustenia
 ci.check_live_slot Skontrolujte CI-slot pre použitie živej TV
-ci.clock CI taktovanie (MHz)
+ci.clock CI taktovanie
 ci.clock_extra_high extra vysoký
 ci.clock_high vysoký
 ci.clock_normal normálny
@@ -1432,7 +1432,7 @@ menu.hint_channellist_show_infobox Zobraziť alebo skryť informačnú lištu na
 menu.hint_channellist_show_res_icon Zobraziť alebo skryť ikonu signalizácie rozlíšenia
 menu.hint_channellogos_setup Konfigurácia globálnych nastavení log kanálov
 menu.hint_channels Otvoriť zoznam kanálov
-menu.hint_ci Nastavovacie menu podmieneného pristupu\npre váš CI CAM alebo vloženú Conax kartu
+menu.hint_ci Nastavovacie menu podmieneného prístupu\npre váš CI CAM alebo vloženú Conax kartu
 menu.hint_ci_mode Povolenie prepnutia na tieto kanály pri CI nahrávaní
 menu.hint_clock_background Zobrazenie hodín s farbami témy vzhľadu
 menu.hint_clock_mode Zapnutie alebo vypnutie zobrazenia hodín
@@ -2037,7 +2037,7 @@ miscsettings.epg_extendedcache_hint2 popis udalostí (nastavenie v hodinách)
 miscsettings.epg_head Nastavenie EPG
 miscsettings.epg_max_events Maximum udalostí
 miscsettings.epg_max_events_hint1 Koľko udalostí bude uložených?
-miscsettings.epg_max_events_hint2 Normálne 6000, 0 pre zrušenie limitu
+miscsettings.epg_max_events_hint2 Normálne 30000, 0 pre zrušenie limitu
 miscsettings.epg_old_events Odstrániť neaktuálne EPG (hod.)
 miscsettings.epg_old_events_hint1 Ako dlho zapisovať EPG údaje po skončení?
 miscsettings.epg_old_events_hint2 Nastavenie v hodinách.
@@ -3062,6 +3062,7 @@ unit.decimal .
 unit.long.years roky
 unit.short.hour h
 unit.short.megabyte MB
+unit.short.megahertz MHz
 unit.short.millisecond ms
 unit.short.minute min
 unit.short.percent %
