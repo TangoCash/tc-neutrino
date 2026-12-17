@@ -68,7 +68,8 @@ static CPyWindowData *windowOf(PyObject *self)
 }
 
 /* The font a call names: a number into the box's own fonts, or one of this
- * window's dynamic fonts where the call said so. */
+ * window's dynamic fonts where the call said so. found is false where there
+ * is no such font, and where the font is no number, with the error set. */
 Font *CPythonInstNeutrino::fontFromArgs(PyObject *self, PyObject *args, Py_ssize_t index,
 		bool isDynFont, bool &found)
 {
@@ -84,7 +85,7 @@ Font *CPythonInstNeutrino::fontFromArgs(PyObject *self, PyObject *args, Py_ssize
 	long value = PyLong_AsLong(item);
 	if (value == -1 && PyErr_Occurred())
 	{
-		PyErr_Clear();
+		/* not a number: the error stays for the caller to hand on */
 		found = false;
 		return NULL;
 	}
@@ -119,7 +120,6 @@ PyObject *CPythonInstNeutrino::WindowNew(PyTypeObject *type, PyObject *args, PyO
 	PyWindowObject *self = (PyWindowObject *)type->tp_alloc(type, 0);
 	if (self == NULL)
 	{
-		PyErr_Clear();
 		return NULL;
 	}
 
@@ -149,9 +149,11 @@ void CPythonInstNeutrino::WindowDelete(PyObject *self)
 
 	if (W != NULL)
 	{
-		/* Where the Lua binding also rezaps the channel on a blank video, the
-		 * video binding does it; that one is not here yet, so whether a movie
-		 * was taken up again is not asked here. */
+		/* The Lua binding also rezaps the channel where no movie was taken
+		 * up again and the video is blank. This binding does not, so the
+		 * answer of WindowDrop() goes unused: a script that blanks the
+		 * video shows it again itself, with video.setBlank(False) or
+		 * video.channelRezap(). */
 		/* while a play of a script runs, as where a thread drops a window
 		 * during the play's info function, the box is not restored under
 		 * it: the end of the script does that, or the end of the play
@@ -208,24 +210,32 @@ PyObject *CPythonInstNeutrino::GetInput(PyObject *self, PyObject *args, PyObject
 }
 
 /* w.Blit(): the Lua binding answers nothing here, and neither does this. */
-PyObject *CPythonInstNeutrino::Blit(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstNeutrino::Blit(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("Blit", args, kwds))
+		return NULL;
+
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstNeutrino::GetLanguage(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstNeutrino::GetLanguage(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("GetLanguage", args, kwds))
+		return NULL;
+
 	// copied under the lock: a script can run on a thread of its own
 	const std::string lang = settingsText(g_settings.language);
 	return PyUnicode_FromStringAndSize(lang.c_str(), (Py_ssize_t)lang.length());
 }
 
-/* w.PaintBox(x, y, w, h, color, radius=0, corner=CORNER["ALL"]) */
+/* w.PaintBox(x, y, w, h, color, radius=0, corner=...): corner is a sum of
+ * CORNER["TOP_LEFT"], ["TOP_RIGHT"], ["BOTTOM_LEFT"] and ["BOTTOM_RIGHT"],
+ * all four where it is left out. */
 PyObject *CPythonInstNeutrino::PaintBox(PyObject *self, PyObject *args, PyObject *kwds)
 {
 	static const char *kwlist[] = { "x", "y", "w", "h", "color", "radius", "corner", NULL };
 	CPyWindowData *W = windowOf(self);
-	long x = 0, y = 0, w = 0, h = 0, radius = 0, corner = CORNER_ALL;
+	int x = 0, y = 0, w = 0, h = 0, radius = 0, corner = CORNER_ALL;
 	unsigned long c = 0;
 
 	if (W == NULL || W->fbwin == NULL)
@@ -236,7 +246,7 @@ PyObject *CPythonInstNeutrino::PaintBox(PyObject *self, PyObject *args, PyObject
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiiik|ii", (char **)kwlist, &x, &y, &w, &h, &c, &radius, &corner))
 		return NULL;
 
-	ScriptNeutrino::PaintBox(W->fbwin, (int)x, (int)y, (int)w, (int)h, c, (int)radius, (int)corner);
+	ScriptNeutrino::PaintBox(W->fbwin, x, y, w, h, c, radius, corner);
 
 	Py_RETURN_NONE;
 }
@@ -246,7 +256,7 @@ PyObject *CPythonInstNeutrino::PaintHLineRel(PyObject *self, PyObject *args, PyO
 {
 	static const char *kwlist[] = { "x", "dx", "y", "color", NULL };
 	CPyWindowData *W = windowOf(self);
-	long x = 0, dx = 0, y = 0;
+	int x = 0, dx = 0, y = 0;
 	unsigned long c = 0;
 
 	if (W == NULL || W->fbwin == NULL)
@@ -257,7 +267,7 @@ PyObject *CPythonInstNeutrino::PaintHLineRel(PyObject *self, PyObject *args, PyO
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiik", (char **)kwlist, &x, &dx, &y, &c))
 		return NULL;
 
-	ScriptNeutrino::PaintHLineRel(W->fbwin, (int)x, (int)dx, (int)y, c);
+	ScriptNeutrino::PaintHLineRel(W->fbwin, x, dx, y, c);
 
 	Py_RETURN_NONE;
 }
@@ -267,7 +277,7 @@ PyObject *CPythonInstNeutrino::PaintVLineRel(PyObject *self, PyObject *args, PyO
 {
 	static const char *kwlist[] = { "x", "y", "dy", "color", NULL };
 	CPyWindowData *W = windowOf(self);
-	long x = 0, y = 0, dy = 0;
+	int x = 0, y = 0, dy = 0;
 	unsigned long c = 0;
 
 	if (W == NULL || W->fbwin == NULL)
@@ -278,7 +288,7 @@ PyObject *CPythonInstNeutrino::PaintVLineRel(PyObject *self, PyObject *args, PyO
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiik", (char **)kwlist, &x, &y, &dy, &c))
 		return NULL;
 
-	ScriptNeutrino::PaintVLineRel(W->fbwin, (int)x, (int)y, (int)dy, c);
+	ScriptNeutrino::PaintVLineRel(W->fbwin, x, y, dy, c);
 
 	Py_RETURN_NONE;
 }
@@ -287,8 +297,11 @@ PyObject *CPythonInstNeutrino::PaintVLineRel(PyObject *self, PyObject *args, PyO
 /* w.RenderString(font, text, x, y[, color, w, boxh, center]), and with a
  * True in front of the font number where it names a dynamic font of this
  * window. Answers the width the text takes, as the Lua binding answers. */
-PyObject *CPythonInstNeutrino::RenderString(PyObject *self, PyObject *args, PyObject * /*kwds*/)
+PyObject *CPythonInstNeutrino::RenderString(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoKeywords("RenderString", kwds))
+		return NULL;
+
 	CPyWindowData *W = windowOf(self);
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -315,7 +328,11 @@ PyObject *CPythonInstNeutrino::RenderString(PyObject *self, PyObject *args, PyOb
 	bool found = true;
 	Font *font = fontFromArgs(self, args, step, isDynFont, found);
 	if (!found)
+	{
+		if (PyErr_Occurred())
+			return NULL;
 		return PyLong_FromLong(0); /* no font found */
+	}
 
 	std::string text = "";
 	long x = 0, y = 0, w = 0, boxh = 0, center = 0;
@@ -332,17 +349,18 @@ PyObject *CPythonInstNeutrino::RenderString(PyObject *self, PyObject *args, PyOb
 		return NULL;
 	}
 	bool sized = false;
-	if (numargs > 4 + step)
-		pyArgUnsigned(PyTuple_GET_ITEM(args, 4 + step), c);
+	if (numargs > 4 + step && !pyArgUnsigned(PyTuple_GET_ITEM(args, 4 + step), c))
+		return NULL;
 	if (numargs > 5 + step)
 	{
-		pyArgLong(PyTuple_GET_ITEM(args, 5 + step), w);
+		if (!pyArgLong(PyTuple_GET_ITEM(args, 5 + step), w))
+			return NULL;
 		sized = true;
 	}
-	if (numargs > 6 + step)
-		pyArgLong(PyTuple_GET_ITEM(args, 6 + step), boxh);
-	if (numargs > 7 + step)
-		pyArgLong(PyTuple_GET_ITEM(args, 7 + step), center);
+	if (numargs > 6 + step && !pyArgLong(PyTuple_GET_ITEM(args, 6 + step), boxh))
+		return NULL;
+	if (numargs > 7 + step && !pyArgLong(PyTuple_GET_ITEM(args, 7 + step), center))
+		return NULL;
 
 	ScriptNeutrino::RenderText params;
 	params.x = (int)x;
@@ -358,8 +376,11 @@ PyObject *CPythonInstNeutrino::RenderString(PyObject *self, PyObject *args, PyOb
 
 /* w.getRenderWidth(font, text), with the same True in front of a dynamic
  * font number. */
-PyObject *CPythonInstNeutrino::GetRenderWidth(PyObject *self, PyObject *args, PyObject * /*kwds*/)
+PyObject *CPythonInstNeutrino::GetRenderWidth(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoKeywords("getRenderWidth", kwds))
+		return NULL;
+
 	CPyWindowData *W = windowOf(self);
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -386,7 +407,11 @@ PyObject *CPythonInstNeutrino::GetRenderWidth(PyObject *self, PyObject *args, Py
 	bool found = true;
 	Font *font = fontFromArgs(self, args, step, isDynFont, found);
 	if (!found)
+	{
+		if (PyErr_Occurred())
+			return NULL;
 		return PyLong_FromLong(0); /* no font found */
+	}
 
 	std::string text = "";
 	if (!pyArgString(PyTuple_GET_ITEM(args, 1 + step), text))
@@ -399,8 +424,11 @@ PyObject *CPythonInstNeutrino::GetRenderWidth(PyObject *self, PyObject *args, Py
 }
 
 /* w.FontHeight(font), with the same True in front of a dynamic font. */
-PyObject *CPythonInstNeutrino::FontHeight(PyObject *self, PyObject *args, PyObject * /*kwds*/)
+PyObject *CPythonInstNeutrino::FontHeight(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoKeywords("FontHeight", kwds))
+		return NULL;
+
 	CPyWindowData *W = windowOf(self);
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -426,7 +454,11 @@ PyObject *CPythonInstNeutrino::FontHeight(PyObject *self, PyObject *args, PyObje
 	bool found = true;
 	Font *font = fontFromArgs(self, args, step, isDynFont, found);
 	if (!found)
+	{
+		if (PyErr_Occurred())
+			return NULL;
 		return PyLong_FromLong(0); /* no font found */
+	}
 
 	return PyLong_FromLong((long)font->getHeight());
 }
@@ -434,8 +466,11 @@ PyObject *CPythonInstNeutrino::FontHeight(PyObject *self, PyObject *args, PyObje
 /* w.getDynFont(dx, dy[, text, style]): the number of a font this window
  * makes, and whether it could be made, as the Lua binding answers two
  * values. */
-PyObject *CPythonInstNeutrino::GetDynFont(PyObject *self, PyObject *args, PyObject * /*kwds*/)
+PyObject *CPythonInstNeutrino::GetDynFont(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoKeywords("getDynFont", kwds))
+		return NULL;
+
 	CPyWindowData *W = windowOf(self);
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -464,10 +499,10 @@ PyObject *CPythonInstNeutrino::GetDynFont(PyObject *self, PyObject *args, PyObje
 		PyErr_SetString(PyExc_TypeError, "getDynFont() takes a height");
 		return NULL;
 	}
-	if (numargs > 2)
-		pyArgString(PyTuple_GET_ITEM(args, 2), text);
-	if (numargs > 3)
-		pyArgLong(PyTuple_GET_ITEM(args, 3), style);
+	if (numargs > 2 && !pyArgString(PyTuple_GET_ITEM(args, 2), text))
+		return NULL;
+	if (numargs > 3 && !pyArgLong(PyTuple_GET_ITEM(args, 3), style))
+		return NULL;
 
 	ScriptNeutrino::DynFontStatus status = ScriptNeutrino::DynFontOk;
 	Font *f = ScriptNeutrino::GetDynFont((int)dx, (int)dy, (int)W->fontmap.size(),
@@ -487,7 +522,7 @@ PyObject *CPythonInstNeutrino::PaintIcon(PyObject *self, PyObject *args, PyObjec
 	static const char *kwlist[] = { "fname", "x", "y", "h", "o", NULL };
 	CPyWindowData *W = windowOf(self);
 	const char *fname = "";
-	long x = 0, y = 0, h = 0, o = 0;
+	int x = 0, y = 0, h = 0, o = 0;
 
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -497,7 +532,7 @@ PyObject *CPythonInstNeutrino::PaintIcon(PyObject *self, PyObject *args, PyObjec
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "siiii", (char **)kwlist, &fname, &x, &y, &h, &o))
 		return NULL;
 
-	W->fbwin->paintIcon(fname, (int)x, (int)y, (int)h, (unsigned int)o);
+	W->fbwin->paintIcon(fname, x, y, h, (unsigned int)o);
 	Py_RETURN_NONE;
 }
 
@@ -507,7 +542,7 @@ PyObject *CPythonInstNeutrino::DisplayImage(PyObject *self, PyObject *args, PyOb
 	static const char *kwlist[] = { "fname", "x", "y", "w", "h", "trans", NULL };
 	CPyWindowData *W = windowOf(self);
 	const char *fname = "";
-	long x = 0, y = 0, w = 0, h = 0, trans = 0;
+	int x = 0, y = 0, w = 0, h = 0, trans = 0;
 
 	if (W == NULL)
 	{
@@ -517,7 +552,7 @@ PyObject *CPythonInstNeutrino::DisplayImage(PyObject *self, PyObject *args, PyOb
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "siiii|i", (char **)kwlist, &fname, &x, &y, &w, &h, &trans))
 		return NULL;
 
-	g_PicViewer->DisplayImage(fname, (int)x, (int)y, (int)w, (int)h, (int)trans);
+	g_PicViewer->DisplayImage(fname, x, y, w, h, trans);
 	Py_RETURN_NONE;
 }
 
@@ -547,7 +582,7 @@ PyObject *CPythonInstNeutrino::SaveScreen(PyObject *self, PyObject *args, PyObje
 {
 	static const char *kwlist[] = { "x", "y", "w", "h", NULL };
 	CPyWindowData *W = windowOf(self);
-	long x = 0, y = 0, w = 0, h = 0;
+	int x = 0, y = 0, w = 0, h = 0;
 
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -557,17 +592,20 @@ PyObject *CPythonInstNeutrino::SaveScreen(PyObject *self, PyObject *args, PyObje
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiii", (char **)kwlist, &x, &y, &w, &h))
 		return NULL;
 
-	long id = ScriptNeutrino::ScreenSave(W->fbwin, W->screenmap, (int)x, (int)y, (int)w, (int)h);
+	long id = ScriptNeutrino::ScreenSave(W->fbwin, W->screenmap, x, y, w, h);
 
 	return PyLong_FromLong(id);
 }
 
-/* w.restoreScreen(x, y, w, h, id, del) */
+/* w.restoreScreen(x, y, w, h, id, del), where del can be written delete=
+ * as well: del is a keyword of Python, which a call can give only by
+ * position or as **{"del": ...}. */
 PyObject *CPythonInstNeutrino::RestoreScreen(PyObject *self, PyObject *args, PyObject *kwds)
 {
 	static const char *kwlist[] = { "x", "y", "w", "h", "id", "del", NULL };
 	CPyWindowData *W = windowOf(self);
-	long x = 0, y = 0, w = 0, h = 0, id = 0;
+	int x = 0, y = 0, w = 0, h = 0;
+	long id = 0;
 	int del = 0;
 	fb_pixel_t *buf = NULL;
 
@@ -576,12 +614,34 @@ PyObject *CPythonInstNeutrino::RestoreScreen(PyObject *self, PyObject *args, PyO
 		PyErr_SetString(PyExc_RuntimeError, "window is gone");
 		return NULL;
 	}
-	if (!PyArg_ParseTupleAndKeywords(args, kwds, "iiiiip", (char **)kwlist, &x, &y, &w, &h, &id, &del))
+	PyObject *renamed = NULL;
+	PyObject *delete_arg = pyHaveKeywords(kwds) ? PyDict_GetItemString(kwds, "delete") : NULL;
+	if (delete_arg != NULL)
+	{
+		if (PyDict_GetItemString(kwds, "del") != NULL)
+		{
+			PyErr_SetString(PyExc_TypeError, "restoreScreen() takes del or delete, not both");
+			return NULL;
+		}
+		renamed = PyDict_Copy(kwds);
+		if (renamed == NULL)
+			return NULL;
+		if (PyDict_SetItemString(renamed, "del", delete_arg) < 0 ||
+		    PyDict_DelItemString(renamed, "delete") < 0)
+		{
+			Py_DECREF(renamed);
+			return NULL;
+		}
+		kwds = renamed;
+	}
+	int parsed = PyArg_ParseTupleAndKeywords(args, kwds, "iiiilp", (char **)kwlist, &x, &y, &w, &h, &id, &del);
+	Py_XDECREF(renamed);
+	if (!parsed)
 		return NULL;
 
 	buf = ScriptNeutrino::ScreenTake(W->screenmap, id, del ? true : false);
 	if (buf != NULL)
-		W->fbwin->restoreScreen((int)x, (int)y, (int)w, (int)h, buf, del ? true : false);
+		W->fbwin->restoreScreen(x, y, w, h, buf, del ? true : false);
 
 	Py_RETURN_NONE;
 }
@@ -598,7 +658,7 @@ PyObject *CPythonInstNeutrino::DeleteSavedScreen(PyObject *self, PyObject *args,
 		PyErr_SetString(PyExc_RuntimeError, "window is gone");
 		return NULL;
 	}
-	if (!PyArg_ParseTupleAndKeywords(args, kwds, "i", (char **)kwlist, &id))
+	if (!PyArg_ParseTupleAndKeywords(args, kwds, "l", (char **)kwlist, &id))
 		return NULL;
 
 	ScriptNeutrino::ScreenDrop(W->screenmap, id);
@@ -611,7 +671,7 @@ PyObject *CPythonInstNeutrino::Scale2Res(PyObject *self, PyObject *args, PyObjec
 {
 	static const char *kwlist[] = { "value", NULL };
 	CPyWindowData *W = windowOf(self);
-	long value = 0;
+	int value = 0;
 
 	if (W == NULL || W->fbwin == NULL)
 	{
@@ -621,7 +681,7 @@ PyObject *CPythonInstNeutrino::Scale2Res(PyObject *self, PyObject *args, PyObjec
 	if (!PyArg_ParseTupleAndKeywords(args, kwds, "i", (char **)kwlist, &value))
 		return NULL;
 
-	return PyLong_FromLong(CFrameBuffer::getInstance()->scale2Res((int)value));
+	return PyLong_FromLong(CFrameBuffer::getInstance()->scale2Res(value));
 }
 
 

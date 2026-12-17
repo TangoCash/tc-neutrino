@@ -17,6 +17,7 @@
 
 #include "pyinstance_helpers.h"
 #include "pyinstance.h"
+#include "py_cc_window.h"
 
 #include <config.h>
 #include <cstdio>
@@ -33,179 +34,6 @@
 #include <scriptapi/script_color.h>
 #include <scriptapi/script_deprecated.h>
 
-bool pyHaveKeywords(PyObject *kw)
-{
-	return (kw != NULL) && PyDict_Check(kw);
-}
-
-/* Borrowed, as the Lua bindings read a field: the item is looked at and
- * used before the call that was handed it returns. */
-static PyObject *pyLookupKey(PyObject *kw, const char *what)
-{
-	if (!pyHaveKeywords(kw))
-		return NULL;
-	return PyDict_GetItemString(kw, what);
-}
-
-static bool pyToLong(PyObject *item, long &value)
-{
-	PyObject *num = PyNumber_Long(item);
-	if (num == NULL) {
-		PyErr_Clear();
-		return false;
-	}
-	long v = PyLong_AsLong(num);
-	Py_DECREF(num);
-	if ((v == -1) && PyErr_Occurred()) {
-		PyErr_Clear();
-		return false;
-	}
-	value = v;
-	return true;
-}
-
-
-bool pyLookupString(PyObject *kw, const char *what, std::string &value)
-{
-	PyObject *item = pyLookupKey(kw, what);
-	if (item == NULL)
-		return false;
-
-	if (PyUnicode_Check(item)) {
-		Py_ssize_t len = 0;
-		const char *s = PyUnicode_AsUTF8AndSize(item, &len);
-		if (s == NULL) {
-			PyErr_Clear();
-			return false;
-		}
-		value.assign(s, (size_t)len);
-		return true;
-	}
-
-	if (PyBytes_Check(item)) {
-		char *s = NULL;
-		Py_ssize_t len = 0;
-		if (PyBytes_AsStringAndSize(item, &s, &len) < 0) {
-			PyErr_Clear();
-			return false;
-		}
-		value.assign(s, (size_t)len);
-		return true;
-	}
-
-	/* A number or a boolean written where a text is read is the text of
-	 * itself, the way a Lua script may put one in a field a binding reads
-	 * as a string. */
-	if (PyLong_Check(item) || PyFloat_Check(item) || PyBool_Check(item)) {
-		PyObject *str = PyObject_Str(item);
-		if (str == NULL) {
-			PyErr_Clear();
-			return false;
-		}
-		const char *s = PyUnicode_AsUTF8(str);
-		if (s == NULL) {
-			PyErr_Clear();
-			Py_DECREF(str);
-			return false;
-		}
-		value = s;
-		Py_DECREF(str);
-		return true;
-	}
-
-	return false;
-}
-
-bool pyLookupInt(PyObject *kw, const char *what, long &value)
-{
-	PyObject *item = pyLookupKey(kw, what);
-	if (item == NULL)
-		return false;
-	return pyToLong(item, value);
-}
-
-bool pyArgLong(PyObject *item, long &value)
-{
-	if (item == NULL)
-		return false;
-	return pyToLong(item, value);
-}
-
-/* A colour, a mask and the like are unsigned where a coordinate is not, so a
- * value above LONG_MAX is one of those rather than an error: the Lua
- * bindings read them with luaL_checkunsigned. */
-bool pyArgUnsigned(PyObject *item, unsigned long &value)
-{
-	if (item == NULL)
-		return false;
-	unsigned long v = PyLong_AsUnsignedLong(item);
-	if (v == (unsigned long)-1 && PyErr_Occurred()) {
-		PyErr_Clear();
-		return false;
-	}
-	value = v;
-	return true;
-}
-
-bool pyArgString(PyObject *item, std::string &value)
-{
-	if (item == NULL)
-		return false;
-	if (!PyUnicode_Check(item))
-		return false;
-	Py_ssize_t len = 0;
-	const char *s = PyUnicode_AsUTF8AndSize(item, &len);
-	if (s == NULL) {
-		PyErr_Clear();
-		return false;
-	}
-	value.assign(s, (size_t)len);
-	return true;
-}
-
-bool pyLookupUnsigned(PyObject *kw, const char *what, unsigned long &value)
-{
-	PyObject *item = pyLookupKey(kw, what);
-	if (item == NULL)
-		return false;
-	return pyArgUnsigned(item, value);
-}
-
-/* Only a boolean, as the Lua bindings read a field they are told is one.
- * A script that wrote the old strings is answered by pyLookupBoolCompat. */
-bool pyLookupBool(PyObject *kw, const char *what, bool &value)
-{
-	PyObject *item = pyLookupKey(kw, what);
-	if (item == NULL)
-		return false;
-	if (!PyBool_Check(item))
-		return false;
-	value = (item == Py_True);
-	return true;
-}
-
-bool pyLookupObject(PyObject *kw, const char *what, PyObject **value)
-{
-	PyObject *item = pyLookupKey(kw, what);
-	if (item == NULL)
-		return false;
-	if (item == Py_None)
-		return false;
-	*value = item;
-	return true;
-}
-
-bool pyLookupList(PyObject *kw, const char *what, PyObject **value)
-{
-	PyObject *item = pyLookupKey(kw, what);
-	if (item == NULL)
-		return false;
-	if (!PyList_Check(item) && !PyTuple_Check(item))
-		return false;
-	*value = item;
-	return true;
-}
-
 bool pyLookupBoolCompat(PyObject *kw, const char *what, bool &value)
 {
 	if (pyLookupBool(kw, what, value))
@@ -218,6 +46,33 @@ bool pyLookupBoolCompat(PyObject *kw, const char *what, bool &value)
 		return true;
 	}
 	return false;
+}
+
+/* has_shadow of a window or a text, as the Lua bindings read it there: a
+ * number is the shadow mode itself, CC["SHADOW_ON"] or the sides and
+ * corners of the shadow ORed together; a boolean switches the full shadow
+ * on or off, and the old strings read as pyLookupBoolCompat reads them. */
+bool pyLookupShadowMode(PyObject *kw, const char *what, int &mode)
+{
+	PyObject *item = NULL;
+	if (pyLookupObject(kw, what, &item) && !PyBool_Check(item) &&
+	    (PyLong_Check(item) || PyFloat_Check(item)))
+	{
+		long v = 0;
+		if (!pyArgLong(item, v))
+		{
+			PyErr_Clear();
+			return false;
+		}
+		mode = (int)v;
+		return true;
+	}
+
+	bool on = false;
+	if (!pyLookupBoolCompat(kw, what, on))
+		return false;
+	mode = on ? CC_SHADOW_ON : CC_SHADOW_OFF;
+	return true;
 }
 
 /* Where the running script stands, as the Lua bindings name it in a
@@ -257,44 +112,56 @@ std::string pyScriptWhere(void)
 }
 
 
-/* The form and its owner come out of one capsule, read once: the object kw
- * names may have been handed the capsule by the owner, and a second read
- * of its attribute could give the capsule of another one. A capsule that
- * holds no owner gives no form. */
-CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what, PyObject **owner)
+/* A parent that is no cwindow raises TypeError, as the Lua bindings raise
+ * an error for a parent that is not the userdata of one. The form and its
+ * owner come out of the capsule the window hands on; a cwindow that has no
+ * body hands on None, which gives no form. */
+bool pyLookupParentForm(PyObject *kw, const char *what, CComponentsForm **form, PyObject **owner)
 {
+	*form = NULL;
 	*owner = NULL;
 
 	PyObject *item = NULL;
 	if (!pyLookupObject(kw, what, &item))
-		return NULL;
+		return true;
+
+	if (!CPythonInstCCWindow::isWindow(item))
+	{
+		PyErr_Format(PyExc_TypeError, "%s: a cwindow expected, not %.100s",
+			what, Py_TYPE(item)->tp_name);
+		return false;
+	}
 
 	PyObject *capsule = PyObject_GetAttrString(item, PY_FORM_ATTRIBUTE);
 	if (capsule == NULL)
+		return false;
+	if (capsule == Py_None)
 	{
-		PyErr_Clear();
-		return NULL;
+		Py_DECREF(capsule);
+		return true;
 	}
 
-	CComponentsForm *form = NULL;
+	CComponentsForm *body = NULL;
 	PyObject *holder = NULL;
-	if (PyCapsule_CheckExact(capsule))
+	if (PyCapsule_IsValid(capsule, PY_FORM_CAPSULE))
 	{
-		form = (CComponentsForm *)PyCapsule_GetPointer(capsule, PY_FORM_CAPSULE);
-		if (form != NULL)
-			holder = (PyObject *)PyCapsule_GetContext(capsule);
+		body = (CComponentsForm *)PyCapsule_GetPointer(capsule, PY_FORM_CAPSULE);
+		holder = (PyObject *)PyCapsule_GetContext(capsule);
 	}
-	if (form == NULL || holder == NULL)
+	if (body == NULL || holder == NULL)
 	{
 		PyErr_Clear();
 		Py_DECREF(capsule);
-		return NULL;
+		PyErr_Format(PyExc_TypeError, "%s: a cwindow expected, not %.100s",
+			what, Py_TYPE(item)->tp_name);
+		return false;
 	}
 
 	Py_INCREF(holder);
 	Py_DECREF(capsule);
+	*form = body;
 	*owner = holder;
-	return form;
+	return true;
 }
 
 

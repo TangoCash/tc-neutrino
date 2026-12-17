@@ -83,7 +83,6 @@ PyObject *CPythonInstHintbox::HintboxNew(PyTypeObject *type, PyObject *args, PyO
 	PyHintboxObject *self = (PyHintboxObject *)type->tp_alloc(type, 0);
 	if (self == NULL)
 	{
-		PyErr_Clear();
 		return NULL;
 	}
 
@@ -109,24 +108,31 @@ void CPythonInstHintbox::HintboxDelete(PyObject *self)
 	Py_TYPE(self)->tp_free(self);
 }
 
-PyObject *CPythonInstHintbox::HintboxPaint(PyObject *self, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstHintbox::HintboxPaint(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("hintbox.paint", args, kwds))
+		return NULL;
+
 	CPyHintbox *D = hintboxOf(self);
 	if (D != NULL)
 		D->paint();
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstHintbox::HintboxHide(PyObject *self, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstHintbox::HintboxHide(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("hintbox.hide", args, kwds))
+		return NULL;
+
 	CPyHintbox *D = hintboxOf(self);
 	if (D != NULL)
 		D->hide();
 	Py_RETURN_NONE;
 }
 
-/* b.exec(timeout=5): shows the box and waits for a key, with the loop the box
- * runs when a menu of the program shows it, which is the script API's. */
+/* b.exec(timeout=-1): shows the box and waits for a key, with the loop the
+ * box runs when a menu of the program shows it, which is the script API's.
+ * The timeout counts seconds; -1 means the box's own five seconds. */
 PyObject *CPythonInstHintbox::HintboxExec(PyObject *self, PyObject *args, PyObject *kwds)
 {
 	static const char *kwlist[] = { "timeout", NULL };

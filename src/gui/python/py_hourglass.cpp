@@ -74,7 +74,9 @@ PyObject *CPythonInstHourGlass::HourGlassNew(PyTypeObject *type, PyObject *args,
 	pyLookupInt(kwds, "interval", interval);
 
 	PyObject *parent_window = NULL;
-	CComponentsForm *parent_container = pyLookupParentForm(kwds, "parent", &parent_window);
+	CComponentsForm *parent_container = NULL;
+	if (!pyLookupParentForm(kwds, "parent", &parent_container, &parent_window))
+		return NULL;
 
 	long shadow_mode = CC_SHADOW_OFF;
 	pyLookupInt(kwds, "shadow_mode", shadow_mode);
@@ -104,7 +106,6 @@ PyObject *CPythonInstHourGlass::HourGlassNew(PyTypeObject *type, PyObject *args,
 	PyHourGlassObject *self = (PyHourGlassObject *)type->tp_alloc(type, 0);
 	if (self == NULL)
 	{
-		PyErr_Clear();
 		Py_XDECREF(parent_window);
 		return NULL;
 	}
@@ -136,8 +137,14 @@ void CPythonInstHourGlass::HourGlassDelete(PyObject *self)
 	Py_TYPE(self)->tp_free(self);
 }
 
-PyObject *CPythonInstHourGlass::HourGlassPaint(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstHourGlass::HourGlassPaint(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "do_save_bg", NULL };
+	CPyCallArgs call("hourglass.paint", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	PyHourGlassObject *o = (PyHourGlassObject *)self;
 	if (o->d == NULL || o->d->h == NULL)
 		Py_RETURN_NONE;
@@ -149,8 +156,14 @@ PyObject *CPythonInstHourGlass::HourGlassPaint(PyObject *self, PyObject * /*args
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstHourGlass::HourGlassHide(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstHourGlass::HourGlassHide(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "no_restore", NULL };
+	CPyCallArgs call("hourglass.hide", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	PyHourGlassObject *o = (PyHourGlassObject *)self;
 	if (o->d == NULL || o->d->h == NULL)
 		Py_RETURN_NONE;
@@ -160,7 +173,7 @@ PyObject *CPythonInstHourGlass::HourGlassHide(PyObject *self, PyObject * /*args*
 	if (pyLookupBool(kwds, "no_restore", tmp1) || pyLookupString(kwds, "no_restore", tmp2))
 		pyObsoleteHideParameter();
 
-	o->d->h->hide();
+	o->d->hide();
 	Py_RETURN_NONE;
 }
 

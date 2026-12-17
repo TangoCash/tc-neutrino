@@ -66,7 +66,9 @@ PyObject *CPythonInstCCHeader::CCHeaderNew(PyTypeObject *type, PyObject *args, P
 	}
 
 	PyObject *parent_window = NULL;
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
+	CComponentsForm *pw = NULL;
+	if (!pyLookupParentForm(kwds, "parent", &pw, &parent_window))
+		return NULL;
 
 	long x = 10, y = 10, dx = 100, dy = 100, buttons = 0;
 	long shadow_mode = CC_SHADOW_OFF;
@@ -106,7 +108,6 @@ PyObject *CPythonInstCCHeader::CCHeaderNew(PyTypeObject *type, PyObject *args, P
 	PyCCHeaderObject *self = (PyCCHeaderObject *)type->tp_alloc(type, 0);
 	if (self == NULL)
 	{
-		PyErr_Clear();
 		Py_XDECREF(parent_window);
 		return NULL;
 	}
@@ -135,8 +136,14 @@ void CPythonInstCCHeader::CCHeaderDelete(PyObject *self)
 	Py_TYPE(self)->tp_free(self);
 }
 
-PyObject *CPythonInstCCHeader::CCHeaderPaint(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstCCHeader::CCHeaderPaint(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "do_save_bg", NULL };
+	CPyCallArgs call("header.paint", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	CPyCCHeader *D = ccHeaderOf(self);
 	if (D == NULL || D->ch == NULL)
 		Py_RETURN_NONE;
@@ -148,8 +155,11 @@ PyObject *CPythonInstCCHeader::CCHeaderPaint(PyObject *self, PyObject * /*args*/
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstCCHeader::CCHeaderHide(PyObject *self, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstCCHeader::CCHeaderHide(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("header.hide", args, kwds))
+		return NULL;
+
 	CPyCCHeader *D = ccHeaderOf(self);
 	if (D == NULL || D->ch == NULL)
 		Py_RETURN_NONE;

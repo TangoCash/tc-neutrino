@@ -134,6 +134,17 @@ UPNP_TESTS = $(UPNP_TEST_SOURCES)
 UPNP_LIBS = $(top_builddir)/lib/libupnpclient/libupnpclient.a
 endif
 
+# The Python binding is only built with --enable-python. Its argument
+# readers use nothing but the interpreter.
+PYTHON_TEST_SOURCES = \
+	gui/python/test_pyargs.cpp
+
+if ENABLE_PYTHON
+PYTHON_TESTS = $(PYTHON_TEST_SOURCES)
+PYTHON_TEST_LIBS = $(top_builddir)/src/gui/python/pyargs.o $(PYTHON_LIBS)
+AM_CPPFLAGS += $(PYTHON_CFLAGS)
+endif
+
 if ENABLE_MCP
 MCP_TESTS = $(MCP_TEST_SOURCES)
 AM_CPPFLAGS += -DCOREAPI_COUNTS_OVERLAY='"$(srcdir)/support/counts-mcp.txt"'
@@ -235,6 +246,9 @@ coreapi_tests_SOURCES = \
 	gui/test_settingactive.cpp \
 	gui/test_settingfollow.cpp \
 	gui/test_yaftreap.cpp \
+	gui/test_ccpicturesize.cpp \
+	gui/test_opkgdeps.cpp \
+	gui/test_opkgcompanions.cpp \
 	eitd/test_dvbstring.cpp \
 	httpd/test_server.cpp \
 	support/test_httpclient.cpp \
@@ -281,6 +295,7 @@ coreapi_tests_SOURCES = \
 	coreapi/test_settingsfields.cpp \
 	coreapi/test_keyscolors.cpp \
 	coreapi/test_settingselements.cpp \
+	$(PYTHON_TESTS) \
 	support/test_counts.cpp \
 	support/shape.cpp \
 	support/shape.h \
@@ -323,6 +338,12 @@ coreapi_tests_SOURCES = \
 # edvbstring.o is the conversion of DVB text to UTF-8, plain code over its own
 # tables, linked likewise. Where the Freesat guide is built in, it calls the
 # decoder in SIutils.o, which needs nothing but the C library either.
+# cc_picture_size.o gives the size a picture component takes and needs
+# nothing; it is linked alone, as the components around it are not.
+# opkg_deps.o reads what opkg reports about dependencies it cannot satisfy and
+# needs nothing but the C++ library; it is linked alone as well, without the
+# package manager beside it. So is opkg_companions.o, which tells what the
+# package manager installs and removes along with a package.
 # helpers.o carries the spawn helper the shipped program uses, so the case that
 # pins what it does with an ampersand drives that object and not a copy. debug.o,
 # the json archive and the network library are what it needs besides;
@@ -354,12 +375,16 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/httpd/libhttpd.a \
 	$(top_builddir)/src/coreapi/libcoreapi.a \
 	$(UPNP_LIBS) \
+	$(PYTHON_TEST_LIBS) \
 	$(top_builddir)/lib/xmltree/libxmltree.a \
 	$(top_builddir)/src/system/helpers.o \
 	$(top_builddir)/src/system/httptool.o \
 	$(top_builddir)/src/system/remotetimer.o \
 	$(top_builddir)/src/system/recordname.o \
 	$(top_builddir)/src/gui/widget/yaft/reap.o \
+	$(top_builddir)/src/gui/components/cc_picture_size.o \
+	$(top_builddir)/src/gui/opkg/opkg_deps.o \
+	$(top_builddir)/src/gui/opkg/opkg_companions.o \
 	$(top_builddir)/src/eitd/edvbstring.o \
 	$(top_builddir)/src/eitd/SIutils.o \
 	$(top_builddir)/src/timerd/timerwake.o \
@@ -425,6 +450,12 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/pha
 	scan/check-channellist-invalidation.sh \
 	scan/check-lock-counts-rebuilt.sh \
 	scan/check-webtv-age.sh \
+	scan/check-lua-row-icon.sh \
+	scan/check-python-error-kept.sh \
+	scan/check-python-parse-types.sh \
+	scan/check-python-call-args.sh \
+	scan/check-script-text-chars.sh \
+	scan/check-lua-lookup-defaults.sh \
 	scan/check-locale-work.sh \
 	scan/check-button-label-defaults.sh \
 	scan/check-timerd-response-zeroed.sh \
@@ -651,6 +682,12 @@ SCAN_CHECKS = \
 	scan-channellist-invalidation \
 	scan-lock-counts-rebuilt \
 	scan-webtv-age \
+	scan-lua-row-icon \
+	scan-python-error-kept \
+	scan-python-parse-types \
+	scan-python-call-args \
+	scan-script-text-chars \
+	scan-lua-lookup-defaults \
 	scan-locale-work \
 	scan-button-label-defaults \
 	scan-timerd-response-zeroed \
@@ -706,7 +743,7 @@ scan-sources:
 		case " $(MCP_TEST_SOURCES) " in *" $$f "*) ;; *) echo $$f;; esac; done`; \
 	test -z "$$stray" || { echo "not in MCP_TEST_SOURCES: $$stray" >&2; exit 1; }
 	@orphan=`cd $(srcdir) && find . -name 'test_*.cpp' | sed 's|^\./||' | sort | while read f; do \
-		case " $(coreapi_tests_SOURCES) $(MCP_TEST_SOURCES) $(UPNP_TEST_SOURCES) " in *" $$f "*) ;; *) echo $$f;; esac; done`; \
+		case " $(coreapi_tests_SOURCES) $(MCP_TEST_SOURCES) $(UPNP_TEST_SOURCES) $(PYTHON_TEST_SOURCES) " in *" $$f "*) ;; *) echo $$f;; esac; done`; \
 	test -z "$$orphan" || { echo "not in coreapi_tests_SOURCES: $$orphan" >&2; exit 1; }
 
 scan-hook:
@@ -871,6 +908,24 @@ scan-lock-counts-rebuilt:
 
 scan-webtv-age:
 	@$(SHELL) $(srcdir)/scan/check-webtv-age.sh $(top_srcdir)
+
+scan-lua-row-icon:
+	@$(SHELL) $(srcdir)/scan/check-lua-row-icon.sh $(top_srcdir)
+
+scan-python-error-kept:
+	@$(SHELL) $(srcdir)/scan/check-python-error-kept.sh $(top_srcdir)
+
+scan-python-parse-types:
+	@$(SHELL) $(srcdir)/scan/check-python-parse-types.sh $(top_srcdir)
+
+scan-python-call-args:
+	@$(SHELL) $(srcdir)/scan/check-python-call-args.sh $(top_srcdir)
+
+scan-script-text-chars:
+	@$(SHELL) $(srcdir)/scan/check-script-text-chars.sh $(top_srcdir)
+
+scan-lua-lookup-defaults:
+	@$(SHELL) $(srcdir)/scan/check-lua-lookup-defaults.sh $(top_srcdir)
 
 scan-locale-work:
 	@$(SHELL) $(srcdir)/scan/check-locale-work.sh $(top_srcdir)

@@ -441,6 +441,26 @@ Response archivedDetails(const Request &r)
 	return out;
 }
 
+/* A file of the archive, opened to be sent. Between the look at it that
+   found it and this open, something else may be put under its name: a link
+   is not followed, and the open of a named pipe or a device does not wait,
+   so the thread answering the request is not held there.
+   answerFromDescriptor() then sends only a regular file. The flag is
+   cleared again before the descriptor is handed on. */
+int openArchived(const std::string &path)
+{
+	const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return -1;
+	const int flags = ::fcntl(fd, F_GETFL);
+	if (flags == -1 || ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == -1)
+	{
+		::close(fd);
+		return -1;
+	}
+	return fd;
+}
+
 const char *pictureType(const std::string &path)
 {
 	const size_t dot = path.rfind('.');
@@ -459,7 +479,7 @@ Response archivedCover(const Request &r)
 	coreapi::Result<std::string> path = coreapi::archive::coverPath(r.asString("id"));
 	if (!path.ok())
 		return problemFor(path.error());
-	const int fd = ::open(path.value().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	const int fd = openArchived(path.value());
 	if (fd < 0)
 		return problemResponse(StatusNotFound, coreapi::ErrorCode::NoSuchRecording, "this recording has no cover");
 	Response out;
@@ -646,7 +666,7 @@ Response archivedFile(const Request &r)
 	coreapi::Result<coreapi::archive::Entry> e = coreapi::archive::find(r.asString("id"));
 	if (!e.ok())
 		return problemFor(e.error());
-	const int fd = ::open(e.value().path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	const int fd = openArchived(e.value().path);
 	if (fd < 0)
 		return problemResponse(StatusNotFound, coreapi::ErrorCode::NoSuchRecording, "no recording has that id");
 	Response out;
@@ -923,7 +943,9 @@ const Endpoint kRecordingEndpoints[] = {
 	{ Method::Get, "/api/v1/recordings/archive/{id}/file", AuthLevel::Read,
 	  "the bytes of one finished recording, for a player",
 	  "Sends the transport stream of one finished recording straight from the disk. A `Range` header asks "
-	  "for part of it and is answered `206`, which is how a player jumps. A reader on the home network is "
+	  "for part of it, which is how a player jumps: it answers `206` with only that stretch, or `416` when "
+	  "the range names no byte of the file; one that names several stretches, or that cannot be read, "
+	  "gets the whole recording with `200`. A reader on the home network is "
 	  "answered by address alone, with no token. Anyone else, or a player that can carry nothing else, puts "
 	  "the media token of `POST /api/v1/token/media`, which only a login draws, in its query.\n\n"
 	  "**Refusals:**\n"

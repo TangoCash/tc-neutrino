@@ -67,7 +67,6 @@ static PyObject *pyMiscNew(PyTypeObject *type, PyObject *args, PyObject *kwds)
 	PyMiscObject *self = (PyMiscObject *)type->tp_alloc(type, 0);
 	if (self == NULL)
 	{
-		PyErr_Clear();
 		return NULL;
 	}
 	self->d = new CPyMisc();
@@ -251,8 +250,11 @@ PyObject *CPythonInstMisc::setVolume(PyObject * /*self*/, PyObject *args, PyObje
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstMisc::getVolume(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstMisc::getVolume(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("misc.getVolume", args, kwds))
+		return NULL;
+
 	return PyLong_FromLong(g_settings.current_volume);
 }
 
@@ -269,40 +271,64 @@ PyObject *CPythonInstMisc::AudioMute(PyObject * /*self*/, PyObject *args, PyObje
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstMisc::isMuted(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstMisc::isMuted(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("misc.isMuted", args, kwds))
+		return NULL;
+
 	return PyBool_FromLong(CNeutrinoApp::getInstance()->isMuted() ? 1 : 0);
 }
 
 
 /* M.runScript(script, *args): runs another script, with what follows the
- * name handed to it, as the Lua binding hands its arguments on. */
+ * name handed to it, as the Lua binding hands its arguments on: a text, or
+ * a number as its text; an empty text is left out. The name may be given
+ * as script= as well. */
 PyObject *CPythonInstMisc::runScript(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
 	static const char *kwlist[] = { "script", NULL };
 	const char *script = NULL;
 
-	if (!PyArg_ParseTupleAndKeywords(args, kwds, "s", (char **)kwlist, &script))
+	Py_ssize_t count = (args != NULL) ? PyTuple_GET_SIZE(args) : 0;
+	/* The name is parsed on its own, so that the arguments after it do not
+	 * count as too many. It stays valid while args or kwds hold it. */
+	PyObject *head = PyTuple_GetSlice(args, 0, (count > 0) ? 1 : 0);
+	if (head == NULL)
+		return NULL;
+	int parsed = PyArg_ParseTupleAndKeywords(head, kwds, "s", (char **)kwlist, &script);
+	Py_DECREF(head);
+	if (!parsed)
 		return NULL;
 
 	std::vector<std::string> script_args;
-	Py_ssize_t count = (args != NULL) ? PyTuple_GET_SIZE(args) : 0;
 	for (Py_ssize_t i = 1; i < count; i++)
 	{
-		PyObject *str = PyObject_Str(PyTuple_GET_ITEM(args, i));
-		if (str == NULL)
+		PyObject *item = PyTuple_GET_ITEM(args, i);
+		PyObject *str = NULL;
+		if (PyUnicode_Check(item))
 		{
-			PyErr_Clear();
-			continue;
+			str = item;
+			Py_INCREF(str);
 		}
-		const char *s = PyUnicode_AsUTF8(str);
-		if (s != NULL)
-		{
-			if (s[0] != '\0')
-				script_args.push_back(s);
-		}
+		else if ((PyLong_Check(item) && !PyBool_Check(item)) || PyFloat_Check(item))
+			str = PyObject_Str(item);
 		else
-			PyErr_Clear();
+		{
+			PyErr_Format(PyExc_TypeError,
+				"runScript() argument %zd must be str, int or float, not %.100s",
+				i + 1, Py_TYPE(item)->tp_name);
+			return NULL;
+		}
+		if (str == NULL)
+			return NULL;
+		const char *s = PyUnicode_AsUTF8(str);
+		if (s == NULL)
+		{
+			Py_DECREF(str);
+			return NULL;
+		}
+		if (s[0] != '\0')
+			script_args.push_back(s);
 		Py_DECREF(str);
 	}
 
@@ -316,8 +342,11 @@ PyObject *CPythonInstMisc::runScript(PyObject * /*self*/, PyObject *args, PyObje
 
 /* Answers the revision and the hardware, as the Lua binding answers with
  * two values. */
-PyObject *CPythonInstMisc::GetRevision(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstMisc::GetRevision(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("misc.GetRevision", args, kwds))
+		return NULL;
+
 	std::string hw = "";
 	unsigned int rev = ScriptMisc::getRevision(hw);
 	return Py_BuildValue("(is)", (int)rev, hw.c_str());
@@ -354,8 +383,11 @@ PyObject *CPythonInstMisc::postMsg(PyObject * /*self*/, PyObject *args, PyObject
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstMisc::getTimeOfDay(PyObject * /*self*/, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstMisc::getTimeOfDay(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("misc.getTimeOfDay", args, kwds))
+		return NULL;
+
 	return PyFloat_FromDouble(ScriptMisc::getTimeOfDay());
 }
 

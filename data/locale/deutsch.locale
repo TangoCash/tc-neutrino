@@ -2541,9 +2541,12 @@ opkg.failure.update Update fehlgeschlagen
 opkg.failure.upgrade Upgrade fehlgeschlagen
 opkg.feed.addresses Feed-Adressen
 opkg.install.local.package Installiere lokales Paket
+opkg.messagebox.install.missing %s lässt sich nicht installieren, es hängt von Paketen ab, die nicht verfügbar sind:\n%s
 opkg.messagebox.please.wait Bitte warten...!
 opkg.messagebox.reinstall %s erneut installieren?
 opkg.messagebox.remove %s entfernen?
+opkg.messagebox.remove.plugins %s wird von diesen Plugins benötigt, die mit entfernt werden: %s\nAlle entfernen?
+opkg.messagebox.remove.plugins.recommended %s wird von diesen Plugins benötigt, die mit entfernt werden: %s\nSie werden nur empfohlen von: %s\nKein anderes installiertes Paket benötigt sie. Alle entfernen?
 opkg.messagebox.remove.recommended %s wird nur empfohlen von: %s\nKein installiertes Paket benötigt es. Entfernen?
 opkg.messagebox.remove.required %s lässt sich nicht entfernen, es wird benötigt von: %s
 opkg.messagebox.size.error Nicht genügend freier Speicher für Paketinstallation verfügbar!

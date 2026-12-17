@@ -197,6 +197,59 @@ static void setGlobalString(PyObject *dict, const char *key, const char *value)
 	Py_DECREF(v);
 }
 
+/* The directory of the running script goes in front of sys.path for as
+ * long as the script runs, as python puts the directory of the script it
+ * was started with there, symbolic links resolved, so that a script
+ * imports the modules that lie beside it. The entry is answered, so that
+ * this one is taken out again and not an entry of the same text that was
+ * there before; NULL where none was put in. sys.path belongs to the one
+ * interpreter, as sys.argv and sys.modules do: while two pyclient scripts
+ * run at once, each finds the directory of the other in it as well. */
+static PyObject *addScriptDirPath(const char *fileName)
+{
+	char *real = realpath(fileName, NULL);
+	if (real == NULL)
+		return NULL;
+	std::string dir = real;
+	free(real);
+	size_t slash = dir.rfind('/');
+	if (slash == std::string::npos)
+		return NULL;
+	dir.erase((slash == 0) ? 1 : slash);
+
+	PyObject *entry = PyUnicode_DecodeFSDefault(dir.c_str());
+	if (entry == NULL) {
+		PyErr_Clear();
+		return NULL;
+	}
+	PyObject *path = PySys_GetObject("path");	/* borrowed */
+	if (path == NULL || !PyList_Check(path) || PyList_Insert(path, 0, entry) < 0) {
+		PyErr_Clear();
+		Py_DECREF(entry);
+		return NULL;
+	}
+	return entry;
+}
+
+/* Takes the entry addScriptDirPath() put in out of sys.path again, where
+ * the script left it, and drops it. */
+static void removeScriptDirPath(PyObject *entry)
+{
+	if (entry == NULL)
+		return;
+	PyObject *path = PySys_GetObject("path");	/* borrowed */
+	if (path != NULL && PyList_Check(path)) {
+		for (Py_ssize_t i = 0; i < PyList_GET_SIZE(path); i++) {
+			if (PyList_GET_ITEM(path, i) != entry)
+				continue;
+			if (PySequence_DelItem(path, i) < 0)
+				PyErr_Clear();
+			break;
+		}
+	}
+	Py_DECREF(entry);
+}
+
 /* The directories a script may import from, next to the ones the
  * interpreter finds for itself: the places a plugin stands in, so that a
  * script next to it can be imported by name. */
@@ -289,6 +342,41 @@ static bool setScriptArgs(const char *fileName, std::vector<std::string> *argv)
 	Py_DECREF(list);
 	Py_DECREF(sys);
 	return disable_abort;
+}
+
+/* sys.exit() and raise SystemExit end a script the way they end a Python
+ * program: without a code or with 0 it ended normally, and its 'result'
+ * counts; another int, True included, is a failure the script reports by
+ * its status, without a message box; any other code, a float or a text,
+ * is a failure with a message, shown as an error of the script is.
+ * Answers whether the script ended normally, and sets msg to what a
+ * failure hands back. */
+static bool scriptExit(std::string *error_string, std::string &msg)
+{
+	PyObject *type = NULL, *value = NULL, *traceback = NULL;
+	PyErr_Fetch(&type, &value, &traceback);
+	PyErr_NormalizeException(&type, &value, &traceback);
+
+	std::string text;
+	int end = (value != NULL) ? pyScriptExit(value, text) : (int)PY_EXIT_OK;
+	Py_XDECREF(type);
+	Py_XDECREF(value);
+	Py_XDECREF(traceback);
+
+	if (end == PY_EXIT_OK)
+		return true;
+
+	if (end == PY_EXIT_FAILED) {
+		msg = "exit status " + text;
+		fprintf(stderr, "[CPythonInstance] script ended with %s\n", msg.c_str());
+	} else {
+		msg = text;
+		fprintf(stderr, "[CPythonInstance] script ended: %s\n", msg.c_str());
+		pyShowError(msg.c_str());
+	}
+	if (error_string != NULL)
+		*error_string = msg;
+	return false;
 }
 
 /* Says what went wrong the way the Lua bindings say it, and answers the
@@ -410,6 +498,7 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 	if (setScriptArgs(fileName, argv))
 		DisableAbort = false;
 	addPythonCompatPaths();
+	PyObject *dir_entry = addScriptDirPath(fileName);
 
 	/* The thread the script runs on, so that abortScript() can raise in
 	 * it, and 0 while none runs. */
@@ -434,10 +523,18 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 	running_thread_ident = 0;
 	pthread_mutex_unlock(&running_mutex);
 
+	/* the error the script ended with is kept aside while the entry goes */
+	PyObject *err_type = NULL, *err_value = NULL, *err_tb = NULL;
+	PyErr_Fetch(&err_type, &err_value, &err_tb);
+	removeScriptDirPath(dir_entry);
+	PyErr_Restore(err_type, err_value, err_tb);
+
 	bool ok = (res != NULL);
 	std::string msg;
 	if (ok)
 		Py_DECREF(res);
+	else if (PyErr_ExceptionMatches(PyExc_SystemExit))
+		ok = scriptExit(error_string, msg);
 	else
 		msg = reportScriptError(error_string);
 
@@ -461,10 +558,10 @@ void CPythonInstance::runScript(const char *fileName, std::vector<std::string> *
 			*result_string = msg;
 	}
 
-	/* The same recovery the Lua bindings do around a script that failed
-	 * or that took the screen, unless a play still runs. What they add
-	 * where the video is blank, the rezap of the channel, belongs to the
-	 * video binding and comes with it. */
+	/* The same recovery the Lua binding does around a script that failed
+	 * or that took the screen, unless a play still runs. The rezap of the
+	 * channel it adds after a failed script where the video is blank is
+	 * not done here. */
 	CPythonInstVideo::scriptEnds();
 
 	PyGILState_Release(gstate);
@@ -582,8 +679,7 @@ static void setPythonVariables(PyObject *module)
 	else
 		PyErr_Clear();
 
-	/* The directories, read as DIR['CONFIGDIR'], and with them the two a
-	 * python plugin lies in. */
+	/* The directories, read as DIR['CONFIGDIR']. */
 	std::vector<ScriptConstants::Text> directories;
 	ScriptConstants::directories(directories);
 	PyObject *dirs = PyDict_New();
@@ -591,8 +687,6 @@ static void setPythonVariables(PyObject *module)
 	{
 		for (size_t i = 0; i < directories.size(); i++)
 			addConst(dirs, directories[i].name, PyUnicode_FromString(directories[i].value));
-		addConst(dirs, "PYCLIENTSCRIPTDIR", PyUnicode_FromString(PYCLIENTSCRIPTDIR));
-		addConst(dirs, "PYCLIENTSCRIPTDIR_VAR", PyUnicode_FromString(PYCLIENTSCRIPTDIR_VAR));
 		addConstTable(module, "DIR", dirs);
 	}
 	else

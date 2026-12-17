@@ -83,11 +83,13 @@ bool pyLookupInt(PyObject *kw, const char *what, long &value);
 bool pyLookupUnsigned(PyObject *kw, const char *what, unsigned long &value);
 
 /* Reads one value as a number, the way a positional argument of a call is
- * read, which is what the Lua bindings' luaL_checkint does. */
+ * read, which is what the Lua bindings' luaL_checkint does. Where the
+ * answer is false an exception is set, which the caller hands on by
+ * returning NULL or clears where it goes on without the value. */
 bool pyArgLong(PyObject *item, long &value);
 bool pyArgUnsigned(PyObject *item, unsigned long &value);
 
-/* The same for a text. */
+/* The same for a text, which has to be a str. */
 bool pyArgString(PyObject *item, std::string &value);
 bool pyLookupBool(PyObject *kw, const char *what, bool &value);
 bool pyLookupObject(PyObject *kw, const char *what, PyObject **value);
@@ -96,6 +98,56 @@ bool pyLookupList(PyObject *kw, const char *what, PyObject **value);
 /* The same, for a key that used to be written as a string ("true", "1",
  * "yes"), which the Lua bindings still take and report. */
 bool pyLookupBoolCompat(PyObject *kw, const char *what, bool &value);
+
+/* has_shadow of a window or a text: a number is the shadow mode, a
+ * boolean or an old string the full shadow or none. */
+bool pyLookupShadowMode(PyObject *kw, const char *what, int &mode);
+
+/* The arguments of a call that reads its parameters by name, as a Lua
+ * binding reads the fields of a table: what the call was given by position
+ * is put under the names, in the order names lists them, beside its
+ * keywords. More positional arguments than names, or a name given both by
+ * position and as a keyword, raise TypeError and leave ok() false. A
+ * keyword the call does not read is kept as it is, as a field the Lua
+ * binding does not read. kw() is valid while the object and the call's
+ * own arguments live. */
+class CPyCallArgs
+{
+	public:
+		CPyCallArgs(const char *func, PyObject *args, PyObject *kw, const char *const names[]);
+		~CPyCallArgs();
+		bool ok() const { return is_ok; }
+		PyObject *kw() const { return dict; }
+
+	private:
+		CPyCallArgs(const CPyCallArgs &);
+		CPyCallArgs &operator=(const CPyCallArgs &);
+
+		PyObject *dict;
+		bool own;
+		bool is_ok;
+};
+
+/* How a script ended that raised SystemExit, read as Python reads the code
+ * of sys.exit(): None or 0 is a normal end, another int a failure, and
+ * anything else a failure with a message. message is set to the number an
+ * int holds, True as 1, in decimal, or in hexadecimal past the digits
+ * Python writes in decimal, to the text of any other code, a character
+ * UTF-8 cannot carry written as its escape and a NUL as \x00, and left
+ * empty for None. */
+enum
+{
+	PY_EXIT_OK,
+	PY_EXIT_FAILED,
+	PY_EXIT_MESSAGE
+};
+int pyScriptExit(PyObject *exc, std::string &message);
+
+/* A call that takes no arguments raises TypeError for any it is given,
+ * keywords included, and answers false then. */
+bool pyNoArgs(const char *func, PyObject *args, PyObject *kw);
+/* A call that takes its arguments by position only, the same for keywords. */
+bool pyNoKeywords(const char *func, PyObject *kw);
 
 void pyParamBoolDeprecated(const char *val);
 void pyParamDeprecated(const char *oldParam, const char *newParam);
@@ -107,12 +159,14 @@ class CComponentsForm;
 
 /* The OSD form a binding object stands for, handed on so that another
  * binding can take the object as its parent, where a Lua binding hands on
- * its userdata. NULL where the object stands for none. With a form, owner
- * is set to a new reference to the object the form belongs to, the one
- * its capsule holds, and to NULL without one: the owner deletes the
- * widgets in its form when it goes, so a widget holds the owner until it
- * is deleted itself and drops the reference after that. */
-CComponentsForm *pyLookupParentForm(PyObject *kw, const char *what, PyObject **owner);
+ * its userdata. form is NULL where the key is missing or None, and where
+ * the object is a cwindow without a body. With a form, owner is set to a
+ * new reference to the object the form belongs to, the one its capsule
+ * holds, and to NULL without one: the owner deletes the widgets in its
+ * form when it goes, so a widget holds the owner until it is deleted
+ * itself and drops the reference after that. Any other object raises
+ * TypeError, and the answer is false then. */
+bool pyLookupParentForm(PyObject *kw, const char *what, CComponentsForm **form, PyObject **owner);
 
 /* Where the running script stands, "file:line", as the Lua bindings name
  * it for a notice. Answers "" when there is nothing to name. */

@@ -71,7 +71,9 @@ PyObject *CPythonInstCCPicture::CCPictureNew(PyTypeObject *type, PyObject *args,
 	}
 
 	PyObject *parent_window = NULL;
-	CComponentsForm *pw = pyLookupParentForm(kwds, "parent", &parent_window);
+	CComponentsForm *pw = NULL;
+	if (!pyLookupParentForm(kwds, "parent", &pw, &parent_window))
+		return NULL;
 
 	long x = 10, y = 10, dx = 100, dy = 100;
 	std::string image_name = "";
@@ -116,7 +118,6 @@ PyObject *CPythonInstCCPicture::CCPictureNew(PyTypeObject *type, PyObject *args,
 	PyCCPictureObject *self = (PyCCPictureObject *)type->tp_alloc(type, 0);
 	if (self == NULL)
 	{
-		PyErr_Clear();
 		Py_XDECREF(parent_window);
 		return NULL;
 	}
@@ -145,8 +146,14 @@ void CPythonInstCCPicture::CCPictureDelete(PyObject *self)
 	Py_TYPE(self)->tp_free(self);
 }
 
-PyObject *CPythonInstCCPicture::CCPicturePaint(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstCCPicture::CCPicturePaint(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "do_save_bg", NULL };
+	CPyCallArgs call("cpicture.paint", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
@@ -158,8 +165,14 @@ PyObject *CPythonInstCCPicture::CCPicturePaint(PyObject *self, PyObject * /*args
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstCCPicture::CCPictureHide(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstCCPicture::CCPictureHide(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "no_restore", NULL };
+	CPyCallArgs call("cpicture.hide", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
@@ -180,8 +193,14 @@ PyObject *CPythonInstCCPicture::CCPictureHide(PyObject *self, PyObject * /*args*
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstCCPicture::CCPictureSetPicture(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstCCPicture::CCPictureSetPicture(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "image", NULL };
+	CPyCallArgs call("cpicture.setPicture", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
@@ -193,8 +212,14 @@ PyObject *CPythonInstCCPicture::CCPictureSetPicture(PyObject *self, PyObject * /
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstCCPicture::CCPictureSetCenterPos(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstCCPicture::CCPictureSetCenterPos(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "along_mode", NULL };
+	CPyCallArgs call("cpicture.setCenterPos", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
@@ -210,8 +235,11 @@ PyObject *CPythonInstCCPicture::CCPictureSetCenterPos(PyObject *self, PyObject *
 	Py_RETURN_NONE;
 }
 
-PyObject *CPythonInstCCPicture::CCPictureGetHeight(PyObject *self, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstCCPicture::CCPictureGetHeight(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("cpicture.getHeight", args, kwds))
+		return NULL;
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
@@ -219,8 +247,11 @@ PyObject *CPythonInstCCPicture::CCPictureGetHeight(PyObject *self, PyObject * /*
 	return PyLong_FromLong(D->cp->getHeight());
 }
 
-PyObject *CPythonInstCCPicture::CCPictureGetWidth(PyObject *self, PyObject * /*args*/, PyObject * /*kwds*/)
+PyObject *CPythonInstCCPicture::CCPictureGetWidth(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	if (!pyNoArgs("cpicture.getWidth", args, kwds))
+		return NULL;
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
@@ -229,8 +260,14 @@ PyObject *CPythonInstCCPicture::CCPictureGetWidth(PyObject *self, PyObject * /*a
 }
 
 /* p.doPaintBg(paint_bg=False) */
-PyObject *CPythonInstCCPicture::CCPictureSetDoPaintBG(PyObject *self, PyObject * /*args*/, PyObject *kwds)
+PyObject *CPythonInstCCPicture::CCPictureSetDoPaintBG(PyObject *self, PyObject *args, PyObject *kwds)
 {
+	static const char *const names[] = { "paint_bg", NULL };
+	CPyCallArgs call("cpicture.doPaintBg", args, kwds, names);
+	if (!call.ok())
+		return NULL;
+	kwds = call.kw();
+
 	CPyCCPicture *D = ccPictureOf(self);
 	if (D == NULL || D->cp == NULL)
 		Py_RETURN_NONE;
