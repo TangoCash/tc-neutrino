@@ -142,6 +142,7 @@ CInfoViewer::CInfoViewer ()
 	header = numbox = body = NULL;
 	txt_curr_start = txt_curr_event = txt_curr_rest = txt_next_start = txt_next_event = txt_next_in = NULL;
 	timescale = NULL;
+	stay_up = false;
 	clock = NULL;
 	info_CurrentNext.current_zeit.startzeit = 0;
 	info_CurrentNext.current_zeit.dauer = 0;

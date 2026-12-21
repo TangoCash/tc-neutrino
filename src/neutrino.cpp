@@ -3262,10 +3262,7 @@ bool CNeutrinoApp::beginListEdit()
 // Under a hold the caller has; true when the bouquet was made.
 bool CNeutrinoApp::createFavoritesBouquet()
 {
-	if (g_bouquetManager->existsUBouquet(DEFAULT_BQ_NAME_FAV, true) != -1)
-		return false;
-	g_bouquetManager->addBouquet(DEFAULT_BQ_NAME_FAV, true, true);
-	return true;
+	return g_bouquetManager->addFavoritesIfMissing();
 }
 
 void CNeutrinoApp::ensureFavoritesBouquet()
@@ -3395,6 +3392,10 @@ void CNeutrinoApp::keepUntilSettled(coreapi::editgate::BoxEdit &hold, unsigned a
 	settleBoxEdit(kept, after);
 }
 
+/* A save of the bouquet files queued for the top of the main loop that failed,
+   said there after the queued jobs (finishBoxEdits). */
+static bool bouquet_files_unsaved = false;
+
 bool CNeutrinoApp::saveBouquetsWhenFree()
 {
 	coreapi::editgate::BoxEdit *edit = new coreapi::editgate::BoxEdit();
@@ -3402,11 +3403,13 @@ bool CNeutrinoApp::saveBouquetsWhenFree()
 	{
 		/* Saved at the top of the main loop instead, with the settings that hold
 		   then: a value kept from here could be older than one set since. Its
-		   failure is logged there; the screen has nothing to say yet. */
+		   failure is said there, after the queued jobs. */
 		delete edit;
 		queueChannelReload([]() -> bool {
-			if (!g_Zapit->saveBouquets())
+			if (!g_Zapit->saveBouquets()) {
 				printf("[neutrino] saving the bouquet files failed\n");
+				bouquet_files_unsaved = true;
+			}
 			return true;
 		});
 		return true;
@@ -3472,6 +3475,11 @@ void CNeutrinoApp::finishBoxEdits()
 		}
 	}
 	runQueuedReloads();
+	/* Said after the queued jobs, outside the hold each of them ran under. */
+	if (bouquet_files_unsaved) {
+		bouquet_files_unsaved = false;
+		DisplayErrorMessage(g_Locale->getText(LOCALE_BOUQUETEDITOR_SAVEFAILED));
+	}
 }
 
 /* What waited for the string inputs to close, taken up in the order that keeps
@@ -4368,19 +4376,28 @@ void CNeutrinoApp::RealRun()
 			if (g_Plugins)
 				g_Plugins->loadPlugins();
 		}
-		/* And a shift asked for meanwhile, judged by the mode as it is now. */
-		if (timeshift_pending) {
+		/* And a shift asked for meanwhile, judged by the mode as it is now.
+		   Not before the messages put back at the front: they came while
+		   the screens were open, and the shift's player would read them
+		   in place of this loop. */
+		if (timeshift_pending && !g_RCInput->firstPending()) {
 			timeshift_pending = false;
 			startAskedTimeshift();
 		}
 		/* A bouquet edit of the lists ends here at the latest, where no
 		   screen is open; before UnBlock, so a script finds it ended. */
 		finishBoxEdits();
+		/* Messages put back at the front are read before a client script
+		   is let in: one let in first would run, with this loop waiting,
+		   before them. */
+		const bool scripts_turn = !g_RCInput->firstPending();
 #ifdef ENABLE_LUA
-		luaServer->UnBlock();
+		if (scripts_turn)
+			luaServer->UnBlock();
 #endif
 #ifdef ENABLE_PYTHON
-		pyServer->UnBlock();
+		if (scripts_turn)
+			pyServer->UnBlock();
 #endif
 		g_RCInput->getMsg(&msg, &data, 100, ((g_settings.mode_left_right_key_tv == SNeutrinoSettings::VOLUME) && (g_RemoteControl->subChannels.size() < 1)) ? true : false);	// 10 secs..
 		/* Each server takes back what its UnBlock gave, whether or not
@@ -4390,10 +4407,11 @@ void CNeutrinoApp::RealRun()
 		   one, so the second is handed a timeout in its place. */
 		bool script_ran = false;
 #ifdef ENABLE_LUA
-		script_ran = luaServer->Block(msg, data);
+		if (scripts_turn)
+			script_ran = luaServer->Block(msg, data);
 #endif
 #ifdef ENABLE_PYTHON
-		if (pyServer->Block(script_ran ? (neutrino_msg_t) CRCInput::RC_timeout : msg, data))
+		if (scripts_turn && pyServer->Block(script_ran ? (neutrino_msg_t) CRCInput::RC_timeout : msg, data))
 			script_ran = true;
 #endif
 		if (script_ran)
@@ -5554,10 +5572,24 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 					timeout = timeout1;
 				timeout += 500;
 
+				/* Only the power key, held or let go, is taken here. Anything
+				   else read meanwhile goes back in the order it came, with its
+				   data: messages ahead of the queue, keys behind the power-off
+				   menu the press opens, as typed after it. */
+				std::vector<CHeldMessages::Held> others, keys;
 				while (true) {
 					g_RCInput->getMsg_ms(&_msg_, &mdata, timeout);
 					if (_msg_ == CRCInput::RC_timeout)
 						break;
+					const neutrino_msg_t key = _msg_ & ~(CRCInput::RC_Repeat | CRCInput::RC_Release);
+					const bool power_key = _msg_ <= CRCInput::RC_MaxRC &&
+						(key == CRCInput::RC_standby || key == (neutrino_msg_t) g_settings.key_power_off);
+					if (!power_key) {
+						CHeldMessages::Held h;
+						h.msg = _msg_;
+						h.data = mdata;
+						(_msg_ < CRCInput::RC_Events ? keys : others).push_back(h);
+					}
 					gettimeofday(&endtime, NULL);
 					seconds = endtime.tv_sec - standby_pressed_at.tv_sec;
 					if (endtime.tv_usec < standby_pressed_at.tv_usec)
@@ -5568,7 +5600,22 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 						break;
 					}
 				}
-				g_RCInput->postMsg(new_msg, 0);
+				/* All of it goes back at the very front: the messages, then
+				   the press, then the keys, each group in the order it was
+				   read. That puts it ahead of what the loop did not reach
+				   when the second ended, and ahead of keys typed since,
+				   which would otherwise reach the menu first. A standby or a
+				   shutdown drops the keys: in standby a key such as OK wakes
+				   the box at once. */
+				CHeldMessages::Held press;
+				press.msg = new_msg;
+				press.data = 0;
+				std::vector<CHeldMessages::Held> back(others);
+				back.push_back(press);
+				if (new_msg == NeutrinoMessages::POWER_MENU)
+					back.insert(back.end(), keys.begin(), keys.end());
+				for (std::vector<CHeldMessages::Held>::const_reverse_iterator it = back.rbegin(); it != back.rend(); ++it)
+					g_RCInput->putMsgBack(it->msg, it->data);
 			} else {
 				/* Short press, no rcdelay: open power-off menu (or toggle standby in legacy mode) */
 				g_RCInput->postMsg(short_msg, 0);
@@ -5665,6 +5712,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		sc->EnableOSD(true);
 		sc->MakeFileName(CZapit::getInstance()->GetCurrentChannelID());
 		sc->Start();
+		return messages_return::handled;
 	}
 #endif
 
@@ -5702,6 +5750,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			old_b_id = -1;
 			g_RCInput->postMsg(CRCInput::RC_ok, 0);
 		}
+		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::EVT_BOUQUETSCHANGED ) {
 		printf("NeutrinoMessages::EVT_BOUQUETSCHANGED\n");fflush(stdout);
@@ -5841,6 +5890,17 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			timeshift_pending = true;
 			return messages_return::handled;
 		}
+		/* From the main loop too it waits while messages put back at the
+		   front do: they came first, and the shift's player would read
+		   them in place of this loop. */
+		if (g_RCInput->firstPending()) {
+			INFO("timeshift asked for with messages put back first, starting it after them");
+			timeshift_pending = true;
+			return messages_return::handled;
+		}
+		/* Started here, it is the one a request noted before it asked for:
+		   that one would start a second shift once this player closed. */
+		timeshift_pending = false;
 		startAskedTimeshift();
 		return messages_return::handled;
 	}
@@ -5904,8 +5964,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 					tvMode(true);
 				}
 
-				if(channelList)
-					channelList->zapTo_ChannelID(channel_id);
+				if (channelList && !channelList->zapTo_ChannelID(channel_id))
+					printf("[neutrino] ZAPTO: %" PRIx64 " is in none of the channel lists, not zapped\n", channel_id);
 			}
 		}
 		delete[] (unsigned char*) data;
@@ -6034,7 +6094,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::STANDBY_TOGGLE ) {
-		standbyMode( !(mode & NeutrinoModes::mode_standby) );
+		/* The mode is a number, not a set of bits: the audio player, the
+		   picture viewer and the movie player share the bit of standby. */
+		standbyMode(mode != NeutrinoModes::mode_standby);
 		g_RCInput->clearRCMsg();
 		return messages_return::handled;
 	}
@@ -6064,6 +6126,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	else if( msg == NeutrinoMessages::ANNOUNCE_SHUTDOWN) {
 		if( mode != NeutrinoModes::mode_avinput )
 			skipShutdownTimer = (ShowMsg(LOCALE_MESSAGEBOX_INFO, LOCALE_SHUTDOWNTIMER_ANNOUNCE, CMsgBox::mbrNo, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 450, 30) == CMsgBox::mbrYes);
+		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::SHUTDOWN ) {
 		if(CStreamManager::getInstance()->StreamStatus())
@@ -6090,13 +6153,25 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	}
 	else if( msg == NeutrinoMessages::RESTART ) {
 		ExitRun(CNeutrinoApp::EXIT_RESTART);
+		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::REBOOT ) {
 		ExitRun(CNeutrinoApp::EXIT_REBOOT);
+		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::POWER_MENU ) {
 		CPowerOffMenu powerMenu;
-		powerMenu.exec(NULL, "");
+		/* A chosen action or the menu key asks to close every window,
+		   including the one this menu came up over. Keys put ahead for
+		   this menu that it left unread go as well: they would reach the
+		   windows below before the action the menu posted. Only those at
+		   the very front: a power menu asked for from inside this one
+		   waits there with its own keys behind it, and those stay. */
+		if (powerMenu.exec(NULL, "") == menu_return::RETURN_EXIT_ALL) {
+			g_RCInput->dropFrontKeys();
+			return messages_return::handled | messages_return::cancel_all;
+		}
+		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_POPUP || msg == NeutrinoMessages::EVT_EXTMSG) {
 		if (mode != NeutrinoModes::mode_avinput && mode != NeutrinoModes::mode_standby) {
@@ -6240,6 +6315,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 				}
 			}
 		}
+		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::AVINPUT_ON ) {
 		if( mode != NeutrinoModes::mode_avinput ) {
@@ -6247,12 +6323,14 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		}
 		else
 			CVFD::getInstance()->setMode(CVFD::MODE_AVINPUT);
+		return messages_return::handled;
 	}
 
 	else if( msg == NeutrinoMessages::AVINPUT_OFF ) {
 		if( mode == NeutrinoModes::mode_avinput ) {
 			AVInputMode( false );
 		}
+		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_SI_FINISHED) {
 		/* The answer to a guide write whose wait was cut short by a wake
@@ -6331,8 +6409,11 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		// Still starting, the screens the player draws on are not there yet.
 		if (mode == NeutrinoModes::mode_unknown || !channelList)
 			return messages_return::handled;
-		if (mode != NeutrinoModes::mode_standby && !CMoviePlayerGui::getInstance().Playing())
-			CMoviePlayerGui::getInstance().playRecording(asked.path);
+		/* A shift still waiting would start once this play ended, long
+		   after it was asked for: a play that is taken calls it off. */
+		if (mode != NeutrinoModes::mode_standby && !CMoviePlayerGui::getInstance().Playing()
+		    && CMoviePlayerGui::getInstance().playRecording(asked.path))
+			timeshift_pending = false;
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_SERVICES_UPD) {
@@ -6733,9 +6814,18 @@ void CNeutrinoApp::saveEpg(int _mode)
 
 		neutrino_msg_t msg;
 		neutrino_msg_data_t data;
+		// 120 s for the whole wait, however many messages come meanwhile
+		uint64_t timeoutEnd = CRCInput::calcTimeoutEnd(120);
 		while(true)
 		{
-			g_RCInput->getMsg(&msg, &data, 1200); // 120 secs..
+			/* Checked before each read: past its end getMsgAbsoluteTimeout()
+			   still waits a moment and hands out what is queued, so a steady
+			   flow of messages would keep the wait going. A read begun just
+			   before the end can still return one message after it; what is
+			   queued then stays for the next loop to read the queue. */
+			if (time_monotonic_us() >= timeoutEnd)
+				break;
+			g_RCInput->getMsgAbsoluteTimeout(&msg, &data, &timeoutEnd);
 			if ((msg == CRCInput::RC_timeout) || (msg == NeutrinoMessages::EVT_SI_FINISHED))
 			{
 				//printf("Msg %x timeout %d EVT_SI_FINISHED %x\n", msg, CRCInput::RC_timeout, NeutrinoMessages::EVT_SI_FINISHED);
@@ -6743,15 +6833,16 @@ void CNeutrinoApp::saveEpg(int _mode)
 				break;
 			}
 
-			/* A wake goes back on the queue and the wait ends here. Answered from
-			   inside, it would reach the call that leaves standby while the call
-			   that enters it is still running, and lockStandbyCall turns that
-			   into nothing at all: the key was swallowed and the box ignored its
-			   power button for as long as the guide took to write, which from the
-			   outside is a broken box. Put back rather than remembered, so the
-			   caller finishes putting the box into standby and the main loop
-			   wakes it the ordinary way a moment later, through the one path that
-			   leaves standby whole.
+			/* A wake goes back to the front of the queue and the wait ends
+			   here. Answered from inside, it would reach the call that leaves
+			   standby while the call that enters it is still running, and
+			   lockStandbyCall turns that into nothing at all: the key was
+			   swallowed and the box ignored its power button for as long as
+			   the guide took to write, which from the outside is a broken box.
+			   Put back rather than remembered, so the caller finishes putting
+			   the box into standby and the next loop to read the queue, the
+			   main loop or a window the standby call returned to, hands it on
+			   a moment later, through the one path that leaves standby whole.
 
 			   These names and no keys. Every key that wakes a box in standby,
 			   the added one from the settings among them, is turned into one of
@@ -6774,10 +6865,15 @@ void CNeutrinoApp::saveEpg(int _mode)
 					   msg == NeutrinoMessages::EVT_PLAY_RECORDING ||
 					   (msg == NeutrinoMessages::CHANGEMODE && (data & NeutrinoModes::wakeup))) &&
 					  (_mode == NeutrinoModes::mode_standby);
-			/* Handed on unchanged where the queue would not take it back, which
-			   is what happened to it before and no worse. */
-			if (wake && g_RCInput->postMsg(msg, data))
+			/* At the very front, where nothing refuses it and nothing read
+			   after it comes first. Put on the pipe, a wake it refused went
+			   on to handleMsg below: the payload of a play of a recording
+			   was freed by then, and any other wake was answered from inside
+			   the wait. */
+			if (wake) {
+				g_RCInput->putMsgBack(msg, data);
 				break;
+			}
 
 			/* The argument here and not the live mode: it says which caller this
 			   is, and only the standby one may let keys through. The shutdown

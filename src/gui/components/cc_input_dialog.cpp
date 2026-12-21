@@ -824,6 +824,11 @@ void CCTextInputDialog::setPlaceholder(const std::string &text)
 	{
 		cid_field->setPlaceholder(text);
 		layoutDialogItems();
+		/* The layout paints the window again only when its geometry
+		 * changed: an open field of the same size would go on showing
+		 * the old placeholder. */
+		if (isPainted())
+			cid_field->paint(false);
 	}
 }
 
@@ -894,6 +899,15 @@ void CCTextInputDialog::enableOnScreenKeyboard(bool enable)
 		cid_keyboard->kill();
 	getBodyObject()->removeCCItem(cid_keyboard);
 	cid_keyboard = NULL;
+	/* Blue and setup named keys of the keyboard: the footer goes back to
+	 * the buttons of a dialog without one. A painted footer is killed in
+	 * its own colour and painted again, as for a new save caption. */
+	const bool footer_painted = getFooterObject() && getFooterObject()->isPainted();
+	if (footer_painted)
+		getFooterObject()->kill(COL_MENUFOOT_PLUS_0);
+	initFooterButtons();
+	if (footer_painted && getFooterObject())
+		getFooterObject()->paint(false);
 	layoutDialogItems();
 }
 
@@ -1150,11 +1164,9 @@ int CCTextInputDialog::exec(CMenuTarget *parent, const std::string & /*actionKey
 							 * old container drops without its
 							 * pixels; a plain repaint would skip
 							 * paintInit() on the painted footer.
-							 * Kill it first, in its own colour -
-							 * a parented kill() would flash the
-							 * window body colour instead. */
+							 * Kill it first, in its own colour. */
 							if (getFooterObject())
-								getFooterObject()->kill(COL_MENUFOOT_PLUS_0, true);
+								getFooterObject()->kill(COL_MENUFOOT_PLUS_0);
 							initFooterButtons(cid_keyboard->getLayoutName());
 							if (getFooterObject())
 								getFooterObject()->paint(false);

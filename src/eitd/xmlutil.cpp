@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <string>
+#include <atomic>
 #include <system/helpers.h>
 
 #include <system/helpers.h>
@@ -38,6 +39,7 @@
 #include <xmltree/xmlinterface.h>
 #include <zapit/client/zapittools.h>
 #include <zapit/bouquets.h>
+#include <zapit/getservices.h>
 
 #include <driver/abstime.h>
 
@@ -48,7 +50,6 @@
 
 void addEvent(const SIevent &evt, const time_t zeit, bool cn = false);
 extern MySIeventsOrderServiceUniqueKeyFirstStartTimeEventUniqueKey mySIeventsOrderServiceUniqueKeyFirstStartTimeEventUniqueKey;
-extern bool reader_ready;
 extern pthread_rwlock_t eventsLock;
 extern bool dvb_time_update;
 extern CBouquetManager *g_bouquetManager;
@@ -449,8 +450,54 @@ bool readEventsFromFile(std::string &epgname, int &ev_count)
 	return true;
 }
 
+static std::atomic<int> readers_running(0);
+static std::atomic<bool> first_read_owed(false);
+
+void readerStarting()
+{
+	++readers_running;
+}
+
+void readerNotStarted()
+{
+	--readers_running;
+}
+
+void holdUntilFirstRead()
+{
+	first_read_owed = true;
+}
+
+bool readersIdle()
+{
+	return readers_running == 0 && !first_read_owed;
+}
+
+// a reader's end, on each way: counted, it counts itself out
+static void readerEnds(bool counted = true)
+{
+	first_read_owed = false;
+	if (counted)
+		--readers_running;
+}
+
+namespace
+{
+// counts an XMLTV read as a reader at work for as long as it lasts
+struct XMLTVReadAtWork
+{
+	XMLTVReadAtWork() { ++readers_running; }
+	~XMLTVReadAtWork() { --readers_running; }
+};
+}
+
 bool readEventsFromXMLTV(std::string &epgname, int &ev_count, bool delete_after)
 {
+	/* counted while it reads its file, one of the box or the one fetched,
+	   and puts its events in, and only then: the fetch before it, with its
+	   tries, can take an hour, and the source can be asked for again every
+	   hour */
+	XMLTVReadAtWork at_work;
 	xmlDocPtr event_parser = NULL;
 	xmlNodePtr tv;
 	xmlNodePtr programme;
@@ -591,6 +638,10 @@ t_channel_id getepgid(std::string epg_name)
 	t_channel_id epgid = 0;
 	bool match_found = false;
 
+	/* The walk runs on an XMLTV reader thread of sectionsd; a reload of the
+	   channels frees the channels and the bouquets under this lock, and
+	   rebuilding() alone cannot keep one from starting after it was asked. */
+	CServiceManager::ChannelGuard guard;
 	CBouquetManager::ChannelIterator cit = g_bouquetManager->tvChannelsBegin();
 
 	for (int m = CZapitClient::MODE_TV; m < CZapitClient::MODE_ALL; m++)
@@ -660,15 +711,14 @@ bool readEventsFromDir(std::string &epgdir, int &ev_count)
 void *insertEventsfromFile(void * data)
 {
 	set_threadname(__func__);
-	reader_ready=false;
 	std::string indexname;
 	std::string filename;
 	std::string epgname;
 	xmlNodePtr eventfile;
 	int ev_count = 0;
 	if (!data) {
-		reader_ready = true;
-		pthread_exit(NULL);
+		readerEnds();
+		return NULL;
 	}
 	std::string epg_dir = (char *) data;
 	indexname = epg_dir + "index.xml";
@@ -680,8 +730,8 @@ void *insertEventsfromFile(void * data)
 		readEventsFromDir(epg_dir, ev_count);
 		debug(DEBUG_NORMAL, "Reading data finished after %" PRId64 " ms (%d events) from %s",
 				time_monotonic_ms()-now, ev_count, epg_dir.c_str());
-		reader_ready = true;
-		pthread_exit(NULL);
+		readerEnds();
+		return NULL;
 	}
 	debug(DEBUG_NORMAL, "Reading data from file: %s", indexname.c_str());
 
@@ -704,20 +754,19 @@ void *insertEventsfromFile(void * data)
 
 	xmlFreeDoc(index_parser);
 
-	reader_ready = true;
+	readerEnds();
 
-	pthread_exit(NULL);
+	return NULL;
 }
 
 void *insertEventsfromXMLTV(void * data)
 {
 	set_threadname(__func__);
-	reader_ready=false;
 	int ev_count = 0;
 	if (!data)
 	{
-		reader_ready = true;
-		pthread_exit(NULL);
+		readerEnds(false);
+		return NULL;
 	}
 	// The caller's own source (readXMLTVCommand), so it is freed here.
 	XMLTVSource *source = (XMLTVSource *) data;
@@ -759,8 +808,8 @@ void *insertEventsfromXMLTV(void * data)
 			}
 			tried = i + 1;
 			bool refused = false;
-			const bool fetched = listed ? ::downloadListedUrl(url, tmp_name, AGENT, 15 * 60, &refused)
-						    : ::downloadUrl(url, tmp_name, AGENT, 15 * 60);
+			const bool fetched = listed ? ::downloadListedUrl(url, tmp_name, AGENT, 15 * 60, &refused, DOWNLOAD_LIMIT_GUIDE)
+						    : ::downloadUrl(url, tmp_name, AGENT, 15 * 60, DOWNLOAD_LIMIT_GUIDE);
 			if (fetched)
 			{
 				got = true;
@@ -773,8 +822,8 @@ void *insertEventsfromXMLTV(void * data)
 		if (!got)
 		{
 			debug(DEBUG_ERROR, "Giving up on %s after %u tries", url.c_str(), (unsigned)tried);
-			reader_ready = true;
-			pthread_exit(NULL);
+			readerEnds(false);
+			return NULL;
 		}
 		if (!access(tmp_name.c_str(), R_OK))
 		{
@@ -785,9 +834,9 @@ void *insertEventsfromXMLTV(void * data)
 	debug(DEBUG_NORMAL, "Reading data finished after %" PRId64 " ms (%d events) from %s",
 	       time_monotonic_ms()-now, ev_count, url.c_str());
 
-	reader_ready = true;
+	readerEnds(false);
 
-	pthread_exit(NULL);
+	return NULL;
 }
 
 static void write_epg_xml_header(FILE * fd, const t_original_network_id onid, const t_transport_stream_id tsid, const t_service_id sid)

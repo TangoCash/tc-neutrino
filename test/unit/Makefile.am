@@ -165,6 +165,7 @@ coreapi_tests_SOURCES = \
 	lib/sectionsdclient/test_channelevent.cpp \
 	coreapi/test_channelsource.cpp \
 	zapit/test_zapitchannel_copy.cpp \
+	zapit/test_zapitchannel_pmt.cpp \
 	coreapi/test_channelstreams.cpp \
 	zapit/test_bouquetname.cpp \
 	zapit/test_fbc.cpp \
@@ -183,6 +184,8 @@ coreapi_tests_SOURCES = \
 	system/test_plugincfgname.cpp \
 	system/test_safemkdir.cpp \
 	system/test_fileext.cpp \
+	system/test_statfsunit.cpp \
+	system/test_tostring.cpp \
 	system/test_shellword.cpp \
 	system/test_recordname.cpp \
 	driver/test_postmsg.cpp \
@@ -451,6 +454,7 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/pha
 	scan/check-lock-counts-rebuilt.sh \
 	scan/check-webtv-age.sh \
 	scan/check-lua-row-icon.sh \
+	scan/check-lua-thread-integers.sh \
 	scan/check-python-error-kept.sh \
 	scan/check-python-parse-types.sh \
 	scan/check-python-call-args.sh \
@@ -483,6 +487,7 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/pha
 	scan/check-opkg-menu-items.sh \
 	scan/check-locale-catalog.sh \
 	scan/check-locale-work.sh \
+	scan/check-locale-hint-breaks.sh scan/fixtures/locale-hint-breaks.locale \
 	scan/check-python-module-surface.sh scan/fixtures/python-import-unknown.py \
 	scan/fixtures/python-import-unknown-bracketed.py \
 	scan/check-bouquet-save-atomic.sh \
@@ -682,7 +687,9 @@ SCAN_CHECKS = \
 	scan-channellist-invalidation \
 	scan-lock-counts-rebuilt \
 	scan-webtv-age \
+	scan-locale-hint-breaks \
 	scan-lua-row-icon \
+	scan-lua-thread-integers \
 	scan-python-error-kept \
 	scan-python-parse-types \
 	scan-python-call-args \
@@ -909,8 +916,22 @@ scan-lock-counts-rebuilt:
 scan-webtv-age:
 	@$(SHELL) $(srcdir)/scan/check-webtv-age.sh $(top_srcdir)
 
+# Every menu hint ends its sentence before a line break; the fixture holds
+# the cases the scan must name and the ones it must pass.
+scan-locale-hint-breaks:
+	@$(SHELL) $(srcdir)/scan/check-locale-hint-breaks.sh $(top_srcdir)
+	@fx=$(srcdir)/scan/fixtures/locale-hint-breaks.locale; want=`grep -c '^menu\.hint_bad_' $$fx`; rc=0; \
+	out=`$(SHELL) $(srcdir)/scan/check-locale-hint-breaks.sh $(top_srcdir) $$fx 2>/dev/null` || rc=$$?; \
+	got=`printf '%s\n' "$$out" | grep -c ': menu\.hint_bad_'`; \
+	other=`printf '%s\n' "$$out" | grep -c -e ': menu\.hint_good_' -e ': other\.'`; \
+	[ $$rc = 1 ] && [ "$$got" = "$$want" ] && [ "$$other" = 0 ] || { \
+		echo "check-locale-hint-breaks.sh names $$got of the $$want menu.hint_bad_ lines and $$other others in locale-hint-breaks.locale and ends with $$rc; all of them, no other and 1 are due" >&2; exit 1; }
+
 scan-lua-row-icon:
 	@$(SHELL) $(srcdir)/scan/check-lua-row-icon.sh $(top_srcdir)
+
+scan-lua-thread-integers:
+	@$(SHELL) $(srcdir)/scan/check-lua-thread-integers.sh $(top_srcdir)
 
 scan-python-error-kept:
 	@$(SHELL) $(srcdir)/scan/check-python-error-kept.sh $(top_srcdir)

@@ -26,6 +26,7 @@
 #include <system/flashtool.h>
 #include <system/fsmounter.h>
 #include <system/helpers.h>
+#include <system/debug.h>
 #include <system/progressscale.h>
 #include <eitd/sectionsd.h>
 
@@ -396,9 +397,7 @@ bool CFlashTool::program(const std::string &filename, int globalProgressEndErase
 		statusViewer->showLocalStatus(0);
 		statusViewer->showStatusMessageUTF(g_Locale->getText(LOCALE_FLASHUPDATE_PROGRAMMINGFLASH));
 	}
-#ifndef VFD_UPDATE
 	CVFD::getInstance()->ShowText("Write Flash");
-#endif
 
 	if ((fd = open(mtdDevice.c_str(), O_WRONLY)) < 0)
 	{
@@ -525,9 +524,7 @@ bool CFlashTool::erase(int globalProgressEnd)
 	// we're stopping daemons earlier in CFlashTool::stopDaemons()
 	//CNeutrinoApp::getInstance()->stopDaemonsForFlash();
 
-#ifndef VFD_UPDATE
 	CVFD::getInstance()->ShowText("Erase Flash");
-#endif
 
 	if (statusViewer)
 	{
@@ -602,9 +599,9 @@ bool CFlashTool::check_md5(const std::string &filename, const std::string &smd5)
 
 void CFlashTool::reboot()
 {
-	printf("CFlashTool::reboot: start\n");
+	dprintf(DEBUG_NORMAL, "[CFlashTool] [%s - %d] reboot start\n", __func__, __LINE__);
 	::reboot(RB_AUTOBOOT);
-	printf("CFlashTool::reboot: done\n");
+	dprintf(DEBUG_NORMAL, "[CFlashTool] [%s - %d] reboot returned\n", __func__, __LINE__);
 	::exit(0);
 }
 

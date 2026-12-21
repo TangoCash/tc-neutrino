@@ -340,9 +340,12 @@ static inline int pipIndex(CZapitChannel *channel)
 		if (CZapit::getInstance()->GetPipChannelID(i) == channel->getChannelID())
 			return i;
 	return 0;
-#else
+#elif defined(ENABLE_PIP)
 	/* fixed scheme: PiP n reads demux unit n + 1 */
 	return channel->getPipDemux() - 1;
+#else
+	(void) channel;
+	return 0;
 #endif
 }
 

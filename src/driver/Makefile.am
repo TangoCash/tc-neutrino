@@ -93,13 +93,8 @@ endif
 
 endif
 if BOXTYPE_ARMBOX
-if ENABLE_LCD
 libneutrino_driver_a_SOURCES += \
 	fb_accel_arm.cpp
-else
-libneutrino_driver_a_SOURCES += \
-	fb_accel_arm.cpp
-endif
 endif
 
 if BOXTYPE_MIPSBOX
@@ -108,18 +103,12 @@ libneutrino_driver_a_SOURCES += \
 endif
 # end framebuffer drivers
 
-# different display drivers
-if BOXTYPE_GENERIC
-libneutrino_driver_a_SOURCES += \
-	simple_display.cpp
-endif
-
+# different display drivers, chosen as src/driver/display.h chooses
+# their headers
 if BOXTYPE_CST
 libneutrino_driver_a_SOURCES += \
 	vfd.cpp
-endif
-
-if BOXTYPE_ARMBOX
+else
 if ENABLE_LCD
 libneutrino_driver_a_SOURCES += \
 	lcdd.cpp
@@ -127,11 +116,6 @@ else
 libneutrino_driver_a_SOURCES += \
 	simple_display.cpp
 endif
-endif
-
-if BOXTYPE_MIPSBOX
-libneutrino_driver_a_SOURCES += \
-	simple_display.cpp
 endif
 # end display drivers
 

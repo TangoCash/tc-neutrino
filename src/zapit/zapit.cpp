@@ -2997,6 +2997,10 @@ bool CZapit::StartPlayBack(CZapitChannel *thisChannel)
 		return false;
 #if 1
 	if(video_pid && (pcr_pid == 0x1FFF)) { //FIXME
+		/* Readers that copy a channel's pids under the channel lock must
+		   not read the PCR pid while it is written. Taken only around the
+		   write: nothing below needs it. */
+		CServiceManager::ChannelGuard guard;
 		thisChannel->setPcrPid(video_pid);
 		pcr_pid = video_pid;
 	}
@@ -4186,7 +4190,14 @@ void CZapitSdtMonitor::run()
 			sdt_tp.insert(std::pair <transponder_id_t, time_t> (tpid, time_monotonic()));
 
 			bool updated = CServiceManager::getInstance()->SaveCurrentServices(tpid);
-			CServiceManager::getInstance()->CopyCurrentServices(tpid);
+			/* A service that was marked as removed and is back under
+			   its name is not in the list of changes; the copy finds
+			   it. What else the copy reports is not a change: it
+			   compares the name the user gave a channel. */
+			bool restored = false;
+			CServiceManager::getInstance()->CopyCurrentServices(tpid, &restored);
+			if (restored)
+				updated = true;
 
 			if(updated && (CZapit::getInstance()->GetScanSDT()))
 				CZapit::getInstance()->SendEvent(CZapitClient::EVT_SDT_CHANGED);

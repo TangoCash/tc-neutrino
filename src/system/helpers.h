@@ -45,6 +45,14 @@ int my_system(const char *cmd);
 int my_system(int argc, const char *arg, ...); /* argc is number of arguments including command */
 
 FILE *my_popen(pid_t &pid, const char *cmdstring, const char *type);
+/* In a child before it execs: closes every descriptor from 3 up. With
+   one close_range() call where the build knows SYS_close_range and the
+   kernel has it; otherwise one by one below maxfd, the caller's
+   getdtablesize(), which misses a descriptor at or above a limit lowered
+   after it was opened. A child of vfork() runs in the caller's memory
+   until it execs: it gets maxfd taken before the fork, and this makes
+   only system calls, which such a child may make on Linux. */
+void closeFdsFrom3(int maxfd);
 int run_pty(pid_t &pid, const char *cmdstring);
 
 void safe_strncpy(char *dest, const char *src, size_t num);
@@ -115,6 +123,11 @@ class CAtomicFileWriter
 void wakeup_hdd(const char *hdd_dir, bool msg = false);
 int check_dir(const char *dir, bool allow_tmp = false);
 bool get_fs_usage(const char *dir, uint64_t &btotal, uint64_t &bused, long *bsize = NULL);
+struct statfs;
+/* The size of the units statfs() counts f_blocks, f_bfree and f_bavail in:
+   the fragment size f_frsize where the filesystem reports one, else f_bsize,
+   the same choice statvfs() and df make; 0 where neither is above zero. */
+uint64_t statfs_block_unit(const struct statfs &s);
 bool get_mem_usage(unsigned long &total, unsigned long &free);
 int mySleep(int sec);
 
@@ -219,8 +232,7 @@ std::string to_string(long long);
 std::string to_string(unsigned long long);
 std::string to_string(char);
 #else
-/* hack... */
-#define to_string(x) std::to_string(x)
+using std::to_string;
 #endif
 
 std::string itoa(int value, int base);
@@ -271,11 +283,23 @@ std::string encodeUrl(std::string txt);
 std::string decodeUrl(std::string url);
 
 bool getUrl(std::string &url, std::string &answer, const std::string userAgent = AGENT, unsigned int timeout = 60);
+
+/* The most bytes downloadUrl and downloadListedUrl write for one download, by
+   kind: a picture (channel logo, cover, poster), a channel list or any other
+   file, and a guide. Most of them go to /tmp, which is held in memory on a
+   receiver; a cover can go beside its recording. */
+const uint64_t DOWNLOAD_LIMIT_IMAGE = 8ULL << 20;
+const uint64_t DOWNLOAD_LIMIT_LIST = 64ULL << 20;
+const uint64_t DOWNLOAD_LIMIT_GUIDE = 256ULL << 20;
+
 /* Fetches url into file. The download is written into a file of its own
    beside file and renamed into place once complete: until then file holds
    what it held, a download that fails leaves it so, and a file that is a
-   symbolic link is replaced by the download, not written through. */
-bool downloadUrl(std::string url, std::string file, const std::string userAgent = AGENT, unsigned int timeout = 60);
+   symbolic link is replaced by the download, not written through. A download
+   longer than limit bytes fails, whether the server announces its length or
+   not. */
+bool downloadUrl(std::string url, std::string file, const std::string userAgent = AGENT, unsigned int timeout = 60,
+		 uint64_t limit = DOWNLOAD_LIMIT_LIST);
 
 /* Fetches an address a channel list names, a logo or a guide source, into
    file, written as downloadUrl writes it. The box fetches these by itself,
@@ -289,9 +313,9 @@ bool downloadUrl(std::string url, std::string file, const std::string userAgent 
    it; each such failure logs a line that ends in
    "[downloadListedUrl] refused (protocol|address): <address>", with a
    control character of the address written as \xNN and a long address cut
-   off with "...". */
+   off with "...". limit is the one of downloadUrl. */
 bool downloadListedUrl(const std::string &url, const std::string &file, const std::string &userAgent,
-		       unsigned int timeout, bool *refused = NULL);
+		       unsigned int timeout, bool *refused = NULL, uint64_t limit = DOWNLOAD_LIMIT_LIST);
 
 /* Whether addr, a numeric address as text, is this machine for a listed
    fetch: 127.0.0.0/8, 0.0.0.0/8, ::/96 (unspecified, loopback and the IPv4

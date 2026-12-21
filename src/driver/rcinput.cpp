@@ -1788,6 +1788,22 @@ void CRCInput::postMsgFirst(const neutrino_msg_t msg, const neutrino_msg_data_t 
 	first_msgs.push_back(buf);
 }
 
+void CRCInput::putMsgBack(const neutrino_msg_t msg, const neutrino_msg_data_t data)
+{
+	struct event buf;
+	buf.msg  = msg;
+	buf.data = data;
+
+	OpenThreads::ScopedLock<OpenThreads::Mutex> lock(first_mutex);
+	first_msgs.push_front(buf);
+}
+
+bool CRCInput::firstPending(void)
+{
+	OpenThreads::ScopedLock<OpenThreads::Mutex> lock(first_mutex);
+	return !first_msgs.empty();
+}
+
 
 bool CRCInput::keyPending(void)
 {
@@ -1844,6 +1860,13 @@ void CRCInput::clearRCMsg()
 		}
 	}
 	rc_last_key =  KEY_MAX;
+}
+
+void CRCInput::dropFrontKeys(void)
+{
+	OpenThreads::ScopedLock<OpenThreads::Mutex> lock(first_mutex);
+	while (!first_msgs.empty() && first_msgs.front().msg < RC_Events)
+		first_msgs.pop_front();
 }
 
 /**************************************************************************

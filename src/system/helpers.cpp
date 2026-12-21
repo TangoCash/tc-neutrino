@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include <pty.h> // forkpty
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <inttypes.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
@@ -461,8 +462,7 @@ int my_system(int argc, const char *arg, ...)
 			break;
 		case 0: // child process
 			ret = 0;
-			for (i = 3; i < maxfd; i++)
-				close(i);
+			closeFdsFrom3(maxfd);
 			if (setsid() == -1)
 				perror("my_system setsid");
 			if (background ? execv("/bin/sh", (char *const *)detach)
@@ -501,6 +501,7 @@ FILE *my_popen(pid_t &pid, const char *cmdstring, const char *type)
 	if (pipe(pfd) < 0)
 		return (NULL); // errno set by pipe()
 
+	const int maxfd = getdtablesize();
 	if ((pid = vfork()) < 0)
 	{
 		return (NULL); // errno set by vfork()
@@ -525,13 +526,15 @@ FILE *my_popen(pid_t &pid, const char *cmdstring, const char *type)
 				close(pfd[0]);
 			}
 		}
-		int maxfd = getdtablesize();
-		for (int i = 3; i < maxfd; i++)
-			close(i);
+		closeFdsFrom3(maxfd);
 		if (setsid() == -1)
 			perror("my_popen setsid");
 		execl("/bin/sh", "sh", "-c", cmdstring, (char *)0);
-		exit(0);
+		/* Until it execs, the child of vfork() runs in the parent's
+		   memory: exit() would run the parent's exit handlers and flush
+		   its stdio buffers. 127 is the exit status system() and
+		   pclose() report when the shell cannot be run. */
+		_exit(127);
 	}
 
 	// parent continues...
@@ -550,6 +553,18 @@ FILE *my_popen(pid_t &pid, const char *cmdstring, const char *type)
 	return (fp);
 }
 
+void closeFdsFrom3(int maxfd)
+{
+	/* With a high soft limit, a million descriptors in some service and
+	   container setups, the loop alone takes over a second. */
+#if defined(SYS_close_range)
+	if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0)
+		return;
+#endif
+	for (int i = 3; i < maxfd; i++)
+		close(i);
+}
+
 int run_pty(pid_t &pid, const char *cmdstring)
 {
 	int master = -1;
@@ -557,11 +572,13 @@ int run_pty(pid_t &pid, const char *cmdstring)
 		return -1;
 	else if (pid == 0)
 	{
-		int maxfd = getdtablesize();
-		for (int i = 3; i < maxfd; i++)
-			close(i);
+		closeFdsFrom3(getdtablesize());
 		execl("/bin/sh", "sh", "-c", cmdstring, (char *)0);
-		exit(0);
+		/* exit() would write the copy of the stdio buffers this child
+		   inherited a second time and run the exit handlers of the
+		   program. 127 is the exit status system() and pclose()
+		   report when the shell cannot be run. */
+		_exit(127);
 	}
 	return master;
 }
@@ -650,11 +667,18 @@ bool get_fs_usage(const char *dir, uint64_t &btotal, uint64_t &bused, long *bsiz
 		btotal = s.f_blocks;
 		bused = s.f_blocks - s.f_bfree;
 		if (bsize != NULL)
-			*bsize = s.f_bsize;
+			*bsize = (long) statfs_block_unit(s);
 		//printf("fs (%s): total %llu used %llu\n", dir, btotal, bused);
 		return true;
 	}
 	return false;
+}
+
+uint64_t statfs_block_unit(const struct statfs &s)
+{
+	if (s.f_frsize > 0)
+		return (uint64_t) s.f_frsize;
+	return s.f_bsize > 0 ? (uint64_t) s.f_bsize : 0;
 }
 
 bool get_mem_usage(unsigned long &kbtotal, unsigned long &kbfree)
@@ -2124,7 +2148,7 @@ std::string downloadUrlToRandomFile(std::string url, std::string directory, unsi
 	{
 		// a last path part without a dot gives a name without an ending
 		std::string file = randomFile(getUrlExt(url), directory, length);
-		if (downloadListedUrl(url, file, " ", timeout))
+		if (downloadListedUrl(url, file, " ", timeout, NULL, DOWNLOAD_LIMIT_IMAGE))
 			return file;
 	}
 	return url;
@@ -2150,7 +2174,7 @@ std::string downloadUrlToLogo(std::string url, std::string directory, t_channel_
 			file += "." + ext;
 		if (file_exists(file))
 			return file;
-		if (downloadListedUrl(url, file, " ", timeout))
+		if (downloadListedUrl(url, file, " ", timeout, NULL, DOWNLOAD_LIMIT_IMAGE))
 			return file;
 	}
 	return url;
@@ -2491,10 +2515,35 @@ int openBeside(const std::string &path, std::string &side)
 	return -1;
 }
 
+/* Where fetchToFile's writer puts the body, and how much of it may come. */
+struct FetchSink
+{
+	FILE     *fp;
+	uint64_t  written;
+	uint64_t  limit;
+	bool      over;
+};
+
+/* Writes a piece of the body unless it takes the total past the limit; a
+   count short of the piece makes curl end the transfer with an error. */
+size_t fetchWrite(char *ptr, size_t size, size_t nmemb, void *data)
+{
+	FetchSink *sink = (FetchSink *) data;
+	const size_t n = size * nmemb;
+	if (n > sink->limit - sink->written)
+	{
+		sink->over = true;
+		return 0;
+	}
+	const size_t put = fwrite(ptr, 1, n, sink->fp);
+	sink->written += put;
+	return put;
+}
+
 /* The fetch behind downloadUrl and downloadListedUrl; listed applies the rules
    of downloadListedUrl, and refused is what it says there. */
 bool fetchToFile(const std::string &url, const std::string &file, const std::string &userAgent,
-		 unsigned int timeout, bool listed, bool *refused)
+		 unsigned int timeout, bool listed, bool *refused, uint64_t limit)
 {
 	dprintf(DEBUG_INFO, "[%s] url: %s\tfile: %s\tuserAgent: %s\n", listed ? "downloadListedUrl" : "downloadUrl",
 		LoggedText(url).text, LoggedText(file).text, userAgent.c_str());
@@ -2536,9 +2585,13 @@ bool fetchToFile(const std::string &url, const std::string &file, const std::str
 		return false;
 	}
 
+	FetchSink sink = { fp, 0, limit, false };
 	curl_easy_setopt(curl_handle, CURLOPT_URL, url.c_str());
-	curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, NULL);
-	curl_easy_setopt(curl_handle, CURLOPT_FILE, fp);
+	curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, &fetchWrite);
+	/* fetchWrite alone holds the limit, for a body with an announced length
+	   and one without, alike on every curl: before curl 8.4,
+	   CURLOPT_MAXFILESIZE looks at the announced length only. */
+	curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, &sink);
 	curl_easy_setopt(curl_handle, CURLOPT_FAILONERROR, 1);
 	curl_easy_setopt(curl_handle, CURLOPT_TIMEOUT, timeout);
 	curl_easy_setopt(curl_handle, CURLOPT_NOSIGNAL, (long)1);
@@ -2606,8 +2659,13 @@ bool fetchToFile(const std::string &url, const std::string &file, const std::str
 	if (httpres != 0)
 	{
 		dprintf(DEBUG_NORMAL, "curl error: %s (%s)\n", cerror, url.c_str());
+		if (sink.over)
+			dprintf(DEBUG_NORMAL, "[%s] stopped, more than %" PRIu64 " bytes: %s\n",
+				listed ? "downloadListedUrl" : "downloadUrl", limit, LoggedText(url).text);
 		unlink(side.c_str());
-		if (connection_refused)
+		/* A download stopped for its size was not stopped by the rules,
+		   even when an address tried before the one that answered was. */
+		if (connection_refused && !sink.over)
 		{
 			dprintf(DEBUG_NORMAL, "[downloadListedUrl] refused (address): %s\n", LoggedText(url).text);
 			if (refused != NULL)
@@ -2627,15 +2685,15 @@ bool fetchToFile(const std::string &url, const std::string &file, const std::str
 
 } // namespace
 
-bool downloadUrl(std::string url, std::string file, std::string userAgent, unsigned int timeout)
+bool downloadUrl(std::string url, std::string file, std::string userAgent, unsigned int timeout, uint64_t limit)
 {
-	return fetchToFile(url, file, userAgent, timeout, false, NULL);
+	return fetchToFile(url, file, userAgent, timeout, false, NULL, limit);
 }
 
 bool downloadListedUrl(const std::string &url, const std::string &file, const std::string &userAgent,
-		       unsigned int timeout, bool *refused)
+		       unsigned int timeout, bool *refused, uint64_t limit)
 {
-	return fetchToFile(url, file, userAgent, timeout, true, refused);
+	return fetchToFile(url, file, userAgent, timeout, true, refused, limit);
 }
 
 bool listedFetchIsThisMachine(const std::string &addr, const std::vector<std::string> &own)

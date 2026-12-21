@@ -322,18 +322,12 @@ AM_CONDITIONAL(ENABLE_LCD4LINUX, test "$enable_lcd4linux" = "yes")
 AC_ARG_ENABLE(lcd,
 	AS_HELP_STRING([--enable-lcd], [enable internal lcd support @<:@default=no@:>@]))
 if test "$enable_lcd" = "yes"; then
+	if test "$BOXTYPE" = "coolstream"; then
+		AC_MSG_ERROR([--enable-lcd is for the CLCD of driver/lcdd.cpp; a coolstream drives its front display with driver/vfd.cpp])
+	fi
 	AC_DEFINE(ENABLE_LCD, 1, [enable internal lcd support])
 fi
 AM_CONDITIONAL(ENABLE_LCD, test "$enable_lcd" = "yes")
-
-# lcd update: a progress bar of the CST front display (driver/vfd.h);
-# CLCD of --enable-lcd has none
-AC_ARG_ENABLE(lcd-update,
-	AS_HELP_STRING([--enable-lcd-update], [enable internal lcd update support @<:@default=no@:>@]))
-if test "$enable_lcd_update" = "yes"; then
-	AC_DEFINE(LCD_UPDATE, 1, [include internal lcd update support])
-fi
-AM_CONDITIONAL(LCD_UPDATE, test "$enable_lcd_update" = "yes")
 
 AC_ARG_ENABLE(graphlcd,
 	AS_HELP_STRING([--enable-graphlcd], [enable GraphLCD support @<:@default=no@:>@]))

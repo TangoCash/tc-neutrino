@@ -294,8 +294,9 @@ void CVolume::setVolume(const neutrino_msg_t key)
 					neutrino_msg_t tmp = msg;
 					while (msg == tmp)
 						g_RCInput->getMsg(&tmp, &data, 0);
+					/* back to the front: it came before what is queued */
 					if (tmp != CRCInput::RC_timeout)
-						g_RCInput->postMsg(tmp, data);
+						g_RCInput->putMsgBack(tmp, data);
 				}
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 				else if (toCec())
@@ -362,10 +363,16 @@ void CVolume::setVolume(const neutrino_msg_t key)
 		{
 			timeoutEnd = CRCInput::calcTimeoutEnd(g_settings.timing[SNeutrinoSettings::TIMING_VOLUMEBAR]);
 		}
-		else if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::unhandled)
+		else
 		{
-			g_RCInput->postMsg(msg, data);
-			break;
+			const int res = CNeutrinoApp::getInstance()->handleMsg(msg, data);
+			if (res & messages_return::unhandled)
+			{
+				g_RCInput->postMsg(msg, data);
+				break;
+			}
+			if (res & messages_return::cancel_all)
+				break;
 		}
 
 		// the bar shows the box's own volume only

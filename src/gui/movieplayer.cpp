@@ -1635,15 +1635,16 @@ bool CMoviePlayerGui::prepareFile(CFile *file)
 	return ret;
 }
 
-void CMoviePlayerGui::playRecording(const std::string &ts)
+bool CMoviePlayerGui::playRecording(const std::string &ts)
 {
 	// Inside the browser of this instance a nested run would overwrite its list.
 	if (selecting)
-		return;
+		return false;
 	recording_to_play = ts;
 	recording_done = false;
 	exec(NULL, "tsmoviebrowser");
 	recording_to_play.clear();
+	return true;
 }
 
 bool CMoviePlayerGui::endFor(neutrino_msg_t msg, neutrino_msg_data_t data, bool with_shift)
@@ -1659,7 +1660,8 @@ bool CMoviePlayerGui::endFor(neutrino_msg_t msg, neutrino_msg_data_t data, bool 
 	keyPressed = CMoviePlayerGui::PLUGIN_PLAYSTATE_LEAVE_ALL;
 	handing_over = true;
 	ClearQueue();
-	g_RCInput->postMsg(msg, data);
+	// at the very front: what came after it is handled after it
+	g_RCInput->putMsgBack(msg, data);
 	return true;
 }
 
@@ -3578,22 +3580,30 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				FileTimeOSD->update(position, duration);
 			}
 		}
-		/* pzapit's switch of the video system or of the OSD comes only once:
-		   it goes back to the queue for whoever reads after the playback */
-		if (file_ended && (msg == NeutrinoMessages::EVT_SET_VIDEO_SYSTEM || msg == NeutrinoMessages::EVT_SET_OSD_RES)) {
-			g_RCInput->postMsg(msg, data);
-			msg = CRCInput::RC_timeout;
-		}
 		/* Once the file has ended, only a message that ends what the box
 		   shows or runs something in its place is still handled, as the
 		   bouquet editors hold such messages and hand them back when they
-		   close. Any other is dropped, a payload from RC_WithData up to
-		   RC_WithDataEnd released with it: keys were meant for the
-		   playback, and what the rest would start here, a screen saver or
-		   a question, would outlast it. */
+		   close. Keys are dropped: they were meant for the playback. Any
+		   other message goes back to the front of the queue, its payload
+		   with it, for whoever reads after the playback: a timer's zap or
+		   recording, a popup, pzapit's switch of the video system or of
+		   the OSD, which comes only once. Handled here, what they start, a
+		   screen saver or a question, would outlast the playback. */
 		if (file_ended && !CHeldMessages::toHold(msg, data)) {
-			if (msg >= CRCInput::RC_WithData && msg < CRCInput::RC_WithDataEnd)
-				delete[] (unsigned char *) data;
+			/* Of what the branch below hands over, these are not held:
+			   they end the play list here too, or the next file would
+			   start and the hint of its start would read them. */
+			if (msg == NeutrinoMessages::ZAPTO || msg == NeutrinoMessages::LEAVE_ALL ||
+			    (msg == NeutrinoMessages::SLEEPTIMER && !data)) {
+				if (msg != NeutrinoMessages::ZAPTO)
+					menu_ret = menu_return::RETURN_EXIT_ALL;
+				playstate = CMoviePlayerGui::STOPPED;
+				keyPressed = CMoviePlayerGui::PLUGIN_PLAYSTATE_LEAVE_ALL;
+				handing_over = true;
+				ClearQueue();
+			}
+			if (msg >= CRCInput::RC_Events && msg != CRCInput::RC_timeout && msg != CRCInput::RC_nokey)
+				g_RCInput->putMsgBack(msg, data);
 			break;
 		}
 		showSubtitle(0);
@@ -3625,6 +3635,14 @@ void CMoviePlayerGui::PlayFileLoop(void)
 
 			}
 		}
+
+		/* The cover once enough of the file has played, checked on an idle
+		   turn and on a timer. This loop starts no timer of its own: one
+		   that falls due belongs to whoever started it and goes on below
+		   as the other messages do. */
+		if ((msg == CRCInput::RC_timeout || msg == NeutrinoMessages::EVT_TIMER) && playstate == CMoviePlayerGui::PLAY &&
+		    (position >= 300000 || (duration < 300000 && (position > (duration /2)))))
+			makeScreenShot(true);
 
 		if (msg == (neutrino_msg_t) g_settings.mpkey_plugin) {
 			g_Plugins->startPlugin_by_name(g_settings.movieplayer_plugin.c_str ());
@@ -3901,6 +3919,8 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			CNeutrinoApp::getInstance()->handleMsg(msg, data);
 		} else if (msg == NeutrinoMessages::ZAPTO ||
 				msg == NeutrinoMessages::STANDBY_ON ||
+				msg == NeutrinoMessages::STANDBY_TOGGLE ||
+				(msg == NeutrinoMessages::CHANGEMODE && (data & NeutrinoModes::mode_mask) == NeutrinoModes::mode_standby) ||
 				msg == NeutrinoMessages::LEAVE_ALL ||
 				msg == NeutrinoMessages::SHUTDOWN ||
 				((msg == NeutrinoMessages::SLEEPTIMER) && !data) ) {	// Exit for Record/Zapto Timers
@@ -3908,13 +3928,14 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			if (msg != NeutrinoMessages::ZAPTO)
 				menu_ret = menu_return::RETURN_EXIT_ALL;
 
+			// handed over as endFor() does: the browser behind stays shut
 			playstate = CMoviePlayerGui::STOPPED;
 			keyPressed = CMoviePlayerGui::PLUGIN_PLAYSTATE_LEAVE_ALL;
+			handing_over = true;
 			ClearQueue();
-			g_RCInput->postMsg(msg, data);
-		} else if (msg == CRCInput::RC_timeout || msg == NeutrinoMessages::EVT_TIMER) {
-			if (playstate == CMoviePlayerGui::PLAY && (position >= 300000 || (duration < 300000 && (position > (duration /2)))))
-				makeScreenShot(true);
+			g_RCInput->putMsgBack(msg, data);
+		} else if (msg == CRCInput::RC_timeout) {
+			// an idle turn: nothing to do but the cover above
 		} else if (CNeutrinoApp::getInstance()->listModeKey(msg)) {
 			// do nothing
 		} else if (msg == (neutrino_msg_t) CRCInput::RC_setup) {
@@ -4409,17 +4430,22 @@ void CMoviePlayerGui::getCurrentAudioName(bool file_player, std::string &audiona
 
 void CMoviePlayerGui::selectAudioPid()
 {
-	CMenuWidget APIDSelector(LOCALE_APIDSELECTOR_HEAD, NEUTRINO_ICON_AUDIO);
-	APIDSelector.addIntroItems();
-
-	int select = -1;
-	CMenuSelectorTarget * selector = new CMenuSelectorTarget(&select);
-
 	if (is_file_player && !numpida) {
 		playback->FindAllPids(apids, ac3flags, &numpida, language);
 		if (numpida)
 			currentapid = playerAudioPid();
 	}
+	/* No track known yet, as while a stream is still starting: an empty
+	 * menu would stay open over the playback, and the key that opened it
+	 * would switch the analog output inside it. */
+	if (!numpida)
+		return;
+
+	CMenuWidget APIDSelector(LOCALE_APIDSELECTOR_HEAD, NEUTRINO_ICON_AUDIO);
+	APIDSelector.addIntroItems();
+
+	int select = -1;
+	CMenuSelectorTarget * selector = new CMenuSelectorTarget(&select);
 
 	unsigned int count = 0;
 	for (count = 0; count < numpida; count++) {
