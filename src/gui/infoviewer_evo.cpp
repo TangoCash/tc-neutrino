@@ -622,7 +622,7 @@ void CInfoViewerEvo::showMovieTitle(const int playState, const t_channel_id &Cha
 		g_Radiotext->RT_MsgShow = true;
 	}
 
-	if(!is_visible)
+	if(!is_visible && !stay_up)
 		slider.StartSlideIn();
 
 	is_visible = true;
@@ -775,7 +775,8 @@ void CInfoViewerEvo::showMovieTitle(const int playState, const t_channel_id &Cha
 		CoverBox->paint(CC_SAVE_SCREEN_NO);
 	}
 
-	loop();
+	if (!stay_up)
+		loop();
 	aspectRatio = 0;
 	fileplay = 0;
 	current_channel_id = old_channel_id;
@@ -3471,4 +3472,16 @@ int CInfoViewerEvo::parse_ecmInfo(const char * file)
 	}
 
 	return(acaid);
+}
+
+void CInfoViewerEvo::updateMovieProgress(int percent)
+{
+	if (!is_visible || !timescale)
+		return;
+	int w = timescale->getWidth();
+	if (w <= 0)
+		return;
+	percent = std::max(0, std::min(100, percent));
+	timescale->setValues(percent * w / 100, w);
+	timescale->paint();
 }

@@ -79,6 +79,7 @@ libneutrino_gui_a_SOURCES = \
 	audio_select.cpp \
 	audio_setup.cpp \
 	audiomute.cpp \
+	audioview.cpp \
 	bookmarkmanager.cpp \
 	bouquetlist.cpp \
 	buildinfo.cpp \

@@ -60,6 +60,10 @@ public:
 	/* the state the outside reads and writes */
 	bool     chanready;
 	bool     is_visible;
+	/* Set by the movie player while sound alone plays: showMovieTitle()
+	   paints the bar and returns at once, without fading or sliding it in;
+	   the bar stays up and the player keeps the keys. */
+	bool     stay_up;
 
 	char     aspectRatio;
 	uint32_t sec_timer_id;
@@ -90,6 +94,8 @@ public:
 	                               const std::string &g_file_epg, const std::string &g_file_epg1,
 	                               const int duration, const int curr_pos, const int repeat_mode, const int _zap_mode = IV_MODE_DEFAULT) = 0;
 	virtual void	killTitle() = 0;
+	/* the progress of what showMovieTitle() shows, the bar alone */
+	virtual void	updateMovieProgress(int /*percent*/) {}
 	virtual void	showSubchan() = 0;
 	virtual void	getEPG(const t_channel_id for_channel_id, CSectionsdClient::CurrentNextInfo &info) = 0;
 	virtual int	handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data) = 0;

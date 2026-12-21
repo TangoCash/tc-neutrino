@@ -170,6 +170,7 @@ class CInfoViewer : public CInfoViewerBase
 				const int duration, const int curr_pos, const int repeat_mode, const int _zap_mode = IV_MODE_DEFAULT) override;
 	void lookAheadEPG(const int ChanNum, const std::string & Channel, const t_channel_id new_channel_id = 0, const bool calledFromNumZap = false); //alpha: fix for nvod subchannel update
 	void	killTitle() override;
+	void	updateMovieProgress(int percent) override;
 	void	getEPG(const t_channel_id for_channel_id, CSectionsdClient::CurrentNextInfo &info) override;
 
 	void	showSubchan() override;
