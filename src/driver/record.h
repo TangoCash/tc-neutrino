@@ -121,6 +121,8 @@ class CRecordInstance
 		CMovieInfo *	cMovieInfo;
 		MI_MOVIE_INFO *	recMovieInfo;
 		cRecord *	record;
+		/* the frontend it read from went away; the file stays open for Resume */
+		bool		suspended;
 #ifdef HAVE_SOFTCSA
 		bool		softcsa_record;
 		int		softcsa_fd;
@@ -150,6 +152,13 @@ class CRecordInstance
 		virtual record_error_msg_t Record();
 		virtual bool Stop(bool remove_event = true);
 		bool Update();
+		/* the frontend it reads from is gone (a remote tuner taken back by
+		   its box): stops reading and gives the frontend up; false when the
+		   recording cannot be moved */
+		bool Suspend();
+		/* goes on into the same file off fe, which CutBackNeutrino gave */
+		record_error_msg_t Resume(CFrontend *fe);
+		bool Suspended() { return suspended; };
 
 		void SetRecordingId(int id) { recording_id = id; };
 		int GetRecordingId(void) { return recording_id; };
@@ -213,6 +222,8 @@ class CRecordManager : public CMenuTarget /*, public CChangeObserver*/
 		int		last_mode;
 		bool		autoshift;
 		uint32_t	shift_timer;
+		/* recordings waiting for a tuner after theirs was taken back */
+		uint32_t	move_timer;
 		CMenuWidget	*menu;
 
 #if 0
@@ -227,6 +238,8 @@ class CRecordManager : public CMenuTarget /*, public CChangeObserver*/
 		bool CutBackNeutrino(const t_channel_id channel_id, CFrontend * &frontend);
 		void RestoreNeutrino(void);
 		void StartNextRecording();
+		void MoveRecordings(int fe_number);
+		void ResumeRecordings();
 		void StopPostProcess();
 		void StopInstance(CRecordInstance * inst, bool remove_event = true);
 		CRecordInstance * FindInstance(t_channel_id);
