@@ -1003,9 +1003,13 @@ void CInfoViewerEvo::initLiveStreamInfo()
 			// try to get meta data
 			std::string artist = "";
 			std::string title = "";
+			std::string icy_br;
+			std::string icy_genre;
+			std::string icy_name;
+			std::string icy_description;
 			std::vector<std::string> keys, values;
 			cPlayback *playback = CMoviePlayerGui::getInstance().getPlayback();
-			if (playback)
+			if (playback && playback->IsPlaying())
 				playback->GetMetadata(keys, values);
 			size_t count = keys.size();
 			if (count > 0)
@@ -1023,6 +1027,35 @@ void CInfoViewerEvo::initLiveStreamInfo()
 						title = isUTF8(values[i]) ? values[i] : convertLatin1UTF8(values[i]);
 						continue;
 					}
+					if (!strcasecmp("StreamTitle", key.c_str()))
+					{
+						artist = isUTF8(values[i]) ? values[i] : convertLatin1UTF8(values[i]);
+						continue;
+					}
+					if (!strcasecmp("icy-name", key.c_str()))
+					{
+						icy_name = isUTF8(values[i]) ? values[i] : convertLatin1UTF8(values[i]);
+						continue;
+					}
+					if (!strcasecmp("icy-genre", key.c_str()))
+					{
+						icy_genre = " (";
+						icy_genre += isUTF8(values[i]) ? values[i] : convertLatin1UTF8(values[i]);
+						icy_genre += ") ";
+						continue;
+					}
+					if (!strcasecmp("icy-br", key.c_str()))
+					{
+						icy_br = isUTF8(values[i]) ? values[i] : convertLatin1UTF8(values[i]);
+						icy_br += "  kb/s";
+						continue;
+					}
+					if (!strcasecmp("icy-description", key.c_str()))
+					{
+						icy_description = "  -   ";
+						icy_description += isUTF8(values[i]) ? values[i] : convertLatin1UTF8(values[i]);
+						continue;
+					}
 				}
 			}
 			if (!artist.empty())
@@ -1035,6 +1068,18 @@ void CInfoViewerEvo::initLiveStreamInfo()
 					livestreamInfo1 += " - ";
 				livestreamInfo1 += title;
 			}
+			if (livestreamInfo2.empty())
+			{
+				if (!icy_name.empty())
+					livestreamInfo2 = icy_name;
+				if (!icy_genre.empty())
+					livestreamInfo2 += " " + icy_genre;
+				if (!icy_br.empty())
+					livestreamInfo2 += " " + icy_br;
+				if (!icy_description.empty() && livestreamInfo2.empty())
+					livestreamInfo2 += " " + icy_description;
+			}
+
 		}
 
 		if (livestreamInfo1 != _livestreamInfo1)
