@@ -41,6 +41,7 @@ CInfoViewerBase::CInfoViewerBase()
 	chanready = false;
 	is_visible = false;
 	stay_up = false;
+	movie_up = false;
 	aspectRatio = 0;
 	sec_timer_id = 0;
 	SDT_freq_update = false;

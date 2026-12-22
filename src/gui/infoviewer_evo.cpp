@@ -778,7 +778,9 @@ void CInfoViewerEvo::showMovieTitle(const int playState, const t_channel_id &Cha
 	if (!stay_up)
 		loop();
 	aspectRatio = 0;
-	fileplay = 0;
+	// a bar that stays up goes on showing the file
+	movie_up = stay_up;
+	fileplay = movie_up;
 	current_channel_id = old_channel_id;
 }
 
@@ -818,6 +820,7 @@ void CInfoViewerEvo::showTitle(CZapitChannel * channel, const bool calledFromNum
 	last_curr_id = last_next_id = 0;
 	showButtonBar = (!calledFromNumZap || forcePaintButtonBar);
 
+	movie_up = false;
 	fileplay = (ChanNum == 0);
 	newfreq = true;
 
@@ -1555,7 +1558,8 @@ int CInfoViewerEvo::handleMsg (const neutrino_msg_t msg, neutrino_msg_data_t dat
 		else if (data == lcdUpdateTimer)
 		{
 //printf("CInfoViewerEvo::handleMsg: lcdUpdateTimer\n");
-			if (is_visible)
+			// the movie player keeps its standing bar up to date itself
+			if (is_visible && !movie_up)
 			{
 				if (fileplay || CMoviePlayerGui::getInstance().timeshift)
 					CMoviePlayerGui::getInstance().UpdatePosition();
@@ -2099,6 +2103,11 @@ void CInfoViewerEvo::showInfoFile()
 
 void CInfoViewerEvo::killTitle()
 {
+	if (movie_up)
+	{
+		movie_up = false;
+		fileplay = false;
+	}
 	if (is_visible)
 	{
 		is_visible = false;
