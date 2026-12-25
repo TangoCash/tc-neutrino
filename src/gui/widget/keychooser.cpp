@@ -33,6 +33,7 @@
 CKeyChooser::CKeyChooser(unsigned int * const Key, const neutrino_locale_t title, const std::string & Icon) : CMenuWidget(title, Icon)
 {
 	key = Key;
+	// the row of the current key below reads it whenever it is painted
 	keyName = CRCInput::getKeyName(*key);
 
 	addIntroItems();
@@ -82,18 +83,26 @@ int CKeyChooserItem::exec(CMenuTarget* parent, const std::string &)
 
 	timeoutEnd = CRCInput::calcTimeoutEnd(timeout);
 
-	get_Message:
 	hintbox.initTimeOutBar();
+
+	get_Message:
 	g_RCInput->getMsgAbsoluteTimeout( &msg, &data, &timeoutEnd );
 
 	if (msg != CRCInput::RC_timeout)
 	{
 		if ((msg >0 ) && (msg <= CRCInput::RC_MaxRC))
 			*key = msg;
-		else if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all)
-			res = menu_return::RETURN_EXIT_ALL;
 		else
-			goto get_Message;
+		{
+			hintbox.holdTimeOutBar();
+			if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all)
+				res = menu_return::RETURN_EXIT_ALL;
+			else
+			{
+				hintbox.resumeTimeOutBar(timeoutEnd);
+				goto get_Message;
+			}
+		}
 	}
 
 	g_RCInput->setLongPressAny(false);

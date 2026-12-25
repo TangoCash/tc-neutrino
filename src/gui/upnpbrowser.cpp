@@ -616,96 +616,67 @@ void CUpnpBrowserGui::selectDevice()
 	CInfoIcons::getInstance()->enableInfoIcons(true);
 }
 
-void CUpnpBrowserGui::playnext(void)
+/* Plays or shows entry m_playid of m_playfolder. Returns false for an entry
+   there is nothing to play of, such as a folder: the caller goes on to the
+   next one. At the end of the folder it clears m_folderplay. */
+bool CUpnpBrowserGui::playnext(void)
 {
+	timeout = 0;
+
+	std::list<UPnPAttribute>results;
+	std::list<UPnPAttribute>::iterator i;
+
+	printf("playnext: getResults m_playfolder %s m_playid %d\n", m_playfolder.c_str(), m_playid);
+	if (!getResults(m_playfolder, m_playid, 1, results))
+	{
+		m_folderplay = false;
+		return true;
+	}
+
 	std::vector<UPnPEntry> *entries = NULL;
-	while (true)
+	for (i = results.begin(); i != results.end(); ++i)
 	{
-		timeout = 0;
-
-		std::list<UPnPAttribute>results;
-		std::list<UPnPAttribute>::iterator i;
-
-		printf("playnext: getResults m_playfolder %s m_playid %d\n", m_playfolder.c_str(), m_playid);
-		if (!getResults(m_playfolder, m_playid, 1, results))
+		if (i->first == "NumberReturned")
 		{
-			m_folderplay = false;
-			return;
-		}
-		for (i = results.begin(); i != results.end(); ++i)
-		{
-			if (i->first == "NumberReturned")
-			{
-				if (atoi(i->second.c_str()) != 1)
-				{
-					m_folderplay = false;
-					return;
-				}
-			}
-			else if (i->first == "Result")
-			{
-				entries = decodeResult(i->second);
-			}
-		}
-		//m_playid++;
-		if ((entries != NULL) && (!(*entries)[0].isdir))
-		{
-			int preferred = (*entries)[0].preferred;
-			if (preferred != -1)
-			{
-				std::string &mime = (*entries)[0].mime;
-				if (mime.substr(0, 6) == "audio/")
-				{
-					m_playing_entry = (*entries)[0];
-					m_playing_entry_is_shown = false;
-					playAudio((*entries)[0].resources[preferred].url, (*entries)[0].type);
-				}
-				else if (mime.substr(0, 6) == "video/")
-				{
-					m_frameBuffer->Clear();
-					m_folderplay = true;
-					playVideo((*entries)[0].title, (*entries)[0].resources[preferred].url, isLive((*entries)[0].resources[preferred]));
-				}
-				else if (mime.substr(0, 6) == "image/")
-				{
-					if (m_folderplay)
-						timeout = time(NULL) + g_settings.picviewer_slide_time;
-					showPicture((*entries)[0].resources[preferred].url);
-				}
-				delete entries;
-				entries = NULL;
-				return;
-			}
-			else
+			if (atoi(i->second.c_str()) != 1)
 			{
 				delete entries;
-				entries = NULL;
-			}
-		}
-		else
-		{
-			if (entries)
-			{
-				delete entries;
-				entries = NULL;
-			}
-			neutrino_msg_t msg;
-			neutrino_msg_data_t data;
-			g_RCInput->getMsg(&msg, &data, 10); // 1 sec timeout to update play/stop state display
-
-			if (CNeutrinoApp::getInstance()->backKey(msg))
-			{
 				m_folderplay = false;
-				break;
+				return true;
 			}
 		}
+		else if (i->first == "Result")
+		{
+			delete entries;
+			entries = decodeResult(i->second);
+		}
 	}
-	if (entries)
+
+	bool playable = entries && !entries->empty() && !(*entries)[0].isdir && (*entries)[0].preferred != -1;
+	if (playable)
 	{
-		delete entries;
-		entries = NULL;
+		int preferred = (*entries)[0].preferred;
+		std::string &mime = (*entries)[0].mime;
+		if (mime.substr(0, 6) == "audio/")
+		{
+			m_playing_entry = (*entries)[0];
+			m_playing_entry_is_shown = false;
+			playAudio((*entries)[0].resources[preferred].url, (*entries)[0].type);
+		}
+		else if (mime.substr(0, 6) == "video/")
+		{
+			m_frameBuffer->Clear();
+			playVideo((*entries)[0].title, (*entries)[0].resources[preferred].url, isLive((*entries)[0].resources[preferred]));
+		}
+		else if (mime.substr(0, 6) == "image/")
+		{
+			if (m_folderplay)
+				timeout = time(NULL) + g_settings.picviewer_slide_time;
+			showPicture((*entries)[0].resources[preferred].url);
+		}
 	}
-	m_frameBuffer->Clear();
+	delete entries;
+	return playable;
 }
 
 bool CUpnpBrowserGui::getItems(std::string id, unsigned int index, std::vector<UPnPEntry> *&entries, unsigned int &total)
@@ -751,6 +722,9 @@ bool CUpnpBrowserGui::getItems(std::string id, unsigned int index, std::vector<U
 		}
 		return false;
 	}
+	// a server may name no total, or one that is too small
+	if (total < index + returned)
+		total = index + returned;
 	return true;
 }
 
@@ -785,6 +759,8 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 	bool loop = true;
 	bool endall = false;
 	bool refresh = true;
+	bool passed_over = false; // the last entry of the folder being played could not be played
+	bool backwards = false; // on the way to the entry before
 	neutrino_msg_t msg;
 	neutrino_msg_data_t data;
 	std::vector<UPnPEntry> *entries = NULL;
@@ -811,33 +787,50 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 			refresh = false;
 		}
 
-		g_RCInput->getMsg(&msg, &data, 10); // 1 sec timeout to update play/stop state display
+		const bool film_ended = m_folderplay && video_key_msg != CMoviePlayerGui::PLUGIN_PLAYSTATE_NORMAL;
+		if (film_ended)
+		{
+			/* How a film of the folder ended comes first, as the key for it.
+			   The message that ended it may be the next one. */
+			msg = video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_NEXT ? CRCInput::RC_next :
+			      video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_PREV ? CRCInput::RC_prev : CRCInput::RC_stop;
+			data = 0;
+		}
+		else // 1 sec timeout to update play/stop state display, none on the way to the next entry
+			g_RCInput->getMsg(&msg, &data, passed_over ? 0 : 10);
+		video_key_msg = CMoviePlayerGui::PLUGIN_PLAYSTATE_NORMAL;
+		passed_over = false;
 		neutrino_msg_t msg_repeatok = msg & ~CRCInput::RC_Repeat;
+		// the footer names green and red for turning the pages, whatever else they are set to
+		const bool page_up = msg == CRCInput::RC_green || (msg != CRCInput::RC_red && (int) msg == g_settings.key_pageup);
+		const bool page_down = msg == CRCInput::RC_red || (msg != CRCInput::RC_green && (int) msg == g_settings.key_pagedown);
+		// the end of a film is no key pressed in the list, whatever its keys are set to
+		const bool in_list = !timeout && !film_ended;
 
 		if (msg == CRCInput::RC_timeout)
 		{
 			// nothing
 		}
-		else if (CNeutrinoApp::getInstance()->backKey(msg))
+		else if (!film_ended && CNeutrinoApp::getInstance()->backKey(msg))
 		{
 			loop = false;
 			endall = true;
 		}
-		else if (!timeout && (msg == CRCInput::RC_left))
+		else if (in_list && (msg == CRCInput::RC_left))
 		{
 			loop = false;
 		}
-		else if (!timeout && (msg_repeatok == (neutrino_msg_t) g_settings.key_list_start))
+		else if (in_list && (msg_repeatok == (neutrino_msg_t) g_settings.key_list_start))
 		{
 			updateItemSelection(id, entries, 0, selected, liststart);
 		}
-		else if (!timeout && (msg_repeatok == (neutrino_msg_t) g_settings.key_list_end))
+		else if (in_list && (msg_repeatok == (neutrino_msg_t) g_settings.key_list_end))
 		{
 			updateItemSelection(id, entries, total - 1, selected, liststart);
 		}
-		else if (!timeout && (msg_repeatok == CRCInput::RC_up || (int) msg == g_settings.key_pageup))
+		else if (in_list && (msg_repeatok == CRCInput::RC_up || page_up))
 		{
-			int step = ((int) msg == g_settings.key_pageup) ? m_listmaxshow : 1; // browse or step 1
+			int step = page_up ? m_listmaxshow : 1; // browse or step 1
 			int new_selected = selected - step;
 			if (new_selected < 0)
 			{
@@ -848,9 +841,9 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 			}
 			updateItemSelection(id, entries, new_selected, selected, liststart);
 		}
-		else if (!timeout && (msg_repeatok == CRCInput::RC_down || (int) msg == g_settings.key_pagedown))
+		else if (in_list && (msg_repeatok == CRCInput::RC_down || page_down))
 		{
-			int step = ((int) msg == g_settings.key_pagedown) ? m_listmaxshow : 1; // browse or step 1
+			int step = page_down ? m_listmaxshow : 1; // browse or step 1
 			int new_selected = selected + step;
 			if (new_selected >= (int) total)
 			{
@@ -863,7 +856,7 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 			}
 			updateItemSelection(id, entries, new_selected, selected, liststart);
 		}
-		else if (!timeout && (msg == CRCInput::RC_ok || msg == CRCInput::RC_right))
+		else if (in_list && (msg == CRCInput::RC_ok || msg == CRCInput::RC_right))
 		{
 			if ((selected - liststart) >= (*entries).size())
 				continue;
@@ -908,16 +901,20 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 							else if (msg == CRCInput::RC_right || msg == CRCInput::RC_down)
 							{
 								m_playfolder = id;
-								m_playid = (m_playid + 1) % total;
-								playnext();
+								do
+									m_playid = (m_playid + 1) % total;
+								while (!playnext() && m_playid != (int) selected);
 							}
 							else if (msg == CRCInput::RC_left || msg == CRCInput::RC_up)
 							{
 								m_playfolder = id;
-								m_playid--;
-								if (m_playid < 0)
-									m_playid = total - 1;
-								playnext();
+								do
+								{
+									m_playid--;
+									if (m_playid < 0)
+										m_playid = total - 1;
+								}
+								while (!playnext() && m_playid != (int) selected);
 							}
 							else
 								CNeutrinoApp::getInstance()->handleMsg(msg, data);
@@ -936,34 +933,42 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 			m_folderplay = true;
 			m_playfolder = (*entries)[selected - liststart].id;
 			m_playid = 0;
-			playnext();
+			backwards = false;
+			passed_over = !playnext();
 			m_playid++;
 		}
 		else if (msg == CRCInput::RC_yellow)
 		{
 			m_folderplay = false;
 			stopAudio();
+			if (timeout)
+			{
+				// a slide show: its picture makes way for the list
+				timeout = 0;
+				m_frameBuffer->Clear();
+				refresh = true;
+			}
 		}
-		else if (m_folderplay && (msg == (neutrino_msg_t) CRCInput::RC_stop
-				|| video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_STOP
-				|| video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_LEAVE_ALL))
+		else if (m_folderplay && msg == (neutrino_msg_t) CRCInput::RC_stop)
 		{
 			timeout = 0;
 			m_folderplay = false;
 			m_frameBuffer->Clear();
 			refresh = true;
 		}
-		else if (m_folderplay && ((msg == (neutrino_msg_t) CRCInput::RC_prev) || video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_PREV))
+		else if (m_folderplay && msg == (neutrino_msg_t) CRCInput::RC_prev)
 		{
 			timeout = 0;
 			m_playid -= 2;
 			if (m_playid < 0)
 				m_playid = 0;
+			backwards = true;
+			stopAudio();
 		}
-		else if (m_folderplay && (msg == (neutrino_msg_t) CRCInput::RC_next
-				|| video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_NEXT))
+		else if (m_folderplay && msg == (neutrino_msg_t) CRCInput::RC_next)
 		{
 			timeout = 0;
+			backwards = false;
 			stopAudio();
 		}
 		else if (msg == NeutrinoMessages::RECORD_START ||
@@ -974,6 +979,7 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 			msg == NeutrinoMessages::SLEEPTIMER)
 		{
 			loop = false;
+			endall = true; // the folders above would play on
 			g_RCInput->postMsg(msg, data);
 		}
 #if 0
@@ -986,14 +992,32 @@ bool CUpnpBrowserGui::selectItem(std::string id)
 			else
 			{
 				if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all)
+				{
 					loop = false;
+					endall = true;
+				}
 				//refresh=true;
 			}
 
-		if (m_folderplay && ((!timeout || (timeout <= time(NULL))) && (CAudioPlayer::getInstance()->getState() == CBaseDec::STOP)))
+		// not behind a film that was just ended by hand or by a message: that is looked at above
+		if (loop && m_folderplay && video_key_msg == CMoviePlayerGui::PLUGIN_PLAYSTATE_NORMAL &&
+		    (!timeout || timeout <= time(NULL)) && CAudioPlayer::getInstance()->getState() == CBaseDec::STOP)
 		{
-			playnext();
-			m_playid++;
+			passed_over = !playnext();
+			// past what cannot be played, on in the same direction
+			if (passed_over && backwards && m_playid > 0)
+				m_playid--;
+			else
+			{
+				m_playid++;
+				backwards = false;
+			}
+			if (!m_folderplay)
+			{
+				// the folder is at its end: back to the list
+				m_frameBuffer->Clear();
+				refresh = true;
+			}
 		}
 	}
 

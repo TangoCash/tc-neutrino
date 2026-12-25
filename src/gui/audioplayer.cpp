@@ -135,6 +135,7 @@ void CAudioPlayerGui::Init(void)
 {
 	m_selected = 0;
 	m_metainfo.clear();
+	m_title_is_old = false;
 
 	pictureviewer = false;
 
@@ -423,10 +424,24 @@ int CAudioPlayerGui::show()
 		}
 		g_RCInput->getMsg(&msg, &data, 10); // 1 sec timeout to update play/stop state display
 
+		// a scan can end by itself, as a rewind does at the start of the track
+		if (
+			((m_state == CAudioPlayerGui::FF) || (m_state == CAudioPlayerGui::REV)) &&
+			(CAudioPlayer::getInstance()->getState() == CBaseDec::PLAY)
+		)
+		{
+			m_state = CAudioPlayerGui::PLAY;
+			paintLCD();
+		}
+
 		if (msg == CRCInput::RC_playpause)
 		{
-			// manipulate msg
-			if (m_state == CAudioPlayerGui::PAUSE)
+			// manipulate msg; a station that hung up plays only when it is started anew
+			if (
+				(m_state == CAudioPlayerGui::STOP) ||
+				((m_curr_audiofile.FileType == CFile::STREAM_AUDIO) &&
+				(CAudioPlayer::getInstance()->getState() == CBaseDec::STOP))
+			)
 				msg = CRCInput::RC_play;
 			else
 				msg = CRCInput::RC_pause;
@@ -678,7 +693,11 @@ int CAudioPlayerGui::show()
 				}
 			}
 		}
-		else if ((msg == CRCInput::RC_pause) || (msg == CRCInput::RC_yellow))
+		else if (msg == CRCInput::RC_pause)
+		{
+			pause();
+		}
+		else if (msg == CRCInput::RC_yellow)
 		{
 			if (m_key_level == 0)
 			{
@@ -866,7 +885,8 @@ int CAudioPlayerGui::show()
 						ShowHint(LOCALE_MESSAGEBOX_INFO, LOCALE_AUDIOPLAYER_STREAMRIPPER_START, HINTBOX_MIN_WIDTH, 2);
 						printf("streamripper.sh start \"%s\"\n", m_playlist[m_current].MetaData.url.c_str());
 						puts("[audioplayer.cpp] executing streamripper");
-						if (my_system(3, "streamripper.sh", "start", m_playlist[m_current].MetaData.url.c_str()) != 0)
+						if (my_system(4, "streamripper.sh", "start", m_playlist[m_current].MetaData.url.c_str(),
+							      g_settings.network_nfs_streamripperdir.c_str()) != 0)
 							perror("[audioplayer.cpp]: streamripper.sh failed\n");
 						else
 							m_streamripper_active = true;
@@ -1829,24 +1849,31 @@ void CAudioPlayerGui::paintCover()
 		std::size_t found_url = meta.logo.find("://");
 		if (found_url != std::string::npos)
 		{
-			mkdir(COVERDIR_TMP, 0755);
-
-			std::string filename(meta.logo);
-			const size_t last_slash_idx = filename.find_last_of("/");
-			if (last_slash_idx != std::string::npos)
-				filename.erase(0, last_slash_idx + 1);
-
-			std::string fullname(COVERDIR_TMP);
-			fullname += "/" + filename;
-
-			CHTTPTool httptool;
-			if (httptool.downloadFile(meta.logo, fullname.c_str()))
+			// once for each station, as this comes again with every title,
+			// and only for some seconds, as no key is answered meanwhile
+			if (m_logo_url != meta.logo)
 			{
-				m_cover = fullname;
-				m_stationlogo = true;
+				m_logo_url = meta.logo;
+				m_logo_file.clear();
+
+				mkdir(COVERDIR_TMP, 0755);
+
+				std::string filename(meta.logo);
+				const size_t last_slash_idx = filename.find_last_of("/");
+				if (last_slash_idx != std::string::npos)
+					filename.erase(0, last_slash_idx + 1);
+
+				std::string fullname(COVERDIR_TMP);
+				fullname += "/" + filename;
+
+				CHTTPTool httptool;
+				if (httptool.downloadFile(meta.logo, fullname.c_str(), -1, 3000, 5))
+					m_logo_file = fullname;
+				else
+					unlink(fullname.c_str());
 			}
-			else
-				m_cover.clear();
+			m_cover = m_logo_file;
+			m_stationlogo = !m_cover.empty();
 		}
 	}
 
@@ -1948,7 +1975,8 @@ void CAudioPlayerGui::paintTitleBox()
 		m_time_total = 0;
 		m_time_played = 0;
 
-		updateMetaData();
+		m_title_is_old = false;
+		updateMetaData(true);
 		updateTimes(true);
 	}
 }
@@ -2118,7 +2146,8 @@ void CAudioPlayerGui::pause()
 
 void CAudioPlayerGui::ff(unsigned int seconds)
 {
-	if (m_state == CAudioPlayerGui::FF)
+	// a jump plays on from where it ends
+	if (m_state == CAudioPlayerGui::FF || (seconds && m_state != CAudioPlayerGui::STOP))
 	{
 		m_state = CAudioPlayerGui::PLAY;
 		CAudioPlayer::getInstance()->ff(seconds);
@@ -2137,7 +2166,8 @@ void CAudioPlayerGui::ff(unsigned int seconds)
 
 void CAudioPlayerGui::rev(unsigned int seconds)
 {
-	if (m_state == CAudioPlayerGui::REV)
+	// a jump plays on from where it ends
+	if (m_state == CAudioPlayerGui::REV || (seconds && m_state != CAudioPlayerGui::STOP))
 	{
 		m_state = CAudioPlayerGui::PLAY;
 		CAudioPlayer::getInstance()->rev(seconds);
@@ -2205,6 +2235,7 @@ void CAudioPlayerGui::play(unsigned int pos)
 	m_time_total = m_playlist[m_current].MetaData.total_time;
 	m_state = CAudioPlayerGui::PLAY;
 	m_curr_audiofile = m_playlist[m_current];
+	m_station_name = m_curr_audiofile.MetaData.title;
 
 	if (CScreenSaver::getInstance()->isActive() && g_settings.audioplayer_cover_as_screensaver)
 		CScreenSaver::getInstance()->forceRefresh();
@@ -2238,11 +2269,13 @@ int CAudioPlayerGui::getNext()
 	return ret;
 }
 
-void CAudioPlayerGui::updateMetaData()
+// paintTitleBox() calls this while it paints. A title that is new by then has to
+// wait for the next time, as a station may change it faster than it can be painted.
+void CAudioPlayerGui::updateMetaData(bool in_title_box)
 {
 	bool updateMeta = false;
 	bool updateLcd = false;
-	bool updateScreen = false;
+	bool updateScreen = m_title_is_old && !in_title_box && !CScreenSaver::getInstance()->isActive();
 
 	if (m_state == CAudioPlayerGui::STOP)
 		return;
@@ -2268,18 +2301,26 @@ void CAudioPlayerGui::updateMetaData()
 		m_metainfo = meta.type_info + info.str();
 		updateMeta = !CScreenSaver::getInstance()->isActive();
 
-		if (!meta.artist.empty() && meta.artist != m_curr_audiofile.MetaData.artist)
+		std::string artist = meta.artist;
+		std::string title = meta.title;
+		if (m_curr_audiofile.FileType == CFile::STREAM_AUDIO)
 		{
-			m_curr_audiofile.MetaData.artist = meta.artist;
-
-			if (!CScreenSaver::getInstance()->isActive())
-				updateScreen = true;
-			updateLcd = true;
+			// a station names both anew, so what it leaves out is over
+			if (artist.empty() && title.empty())
+				title = m_station_name;
+		}
+		else
+		{
+			if (artist.empty())
+				artist = m_curr_audiofile.MetaData.artist;
+			if (title.empty())
+				title = m_curr_audiofile.MetaData.title;
 		}
 
-		if (!meta.title.empty() && meta.title != m_curr_audiofile.MetaData.title)
+		if (artist != m_curr_audiofile.MetaData.artist || title != m_curr_audiofile.MetaData.title)
 		{
-			m_curr_audiofile.MetaData.title = meta.title;
+			m_curr_audiofile.MetaData.artist = artist;
+			m_curr_audiofile.MetaData.title = title;
 
 			if (!CScreenSaver::getInstance()->isActive())
 				updateScreen = true;
@@ -2295,14 +2336,14 @@ void CAudioPlayerGui::updateMetaData()
 		if (!CScreenSaver::getInstance()->isActive())
 			paintCover();
 	}
-	if (CAudioPlayer::getInstance()->hasMetaDataChanged() != 0)
-		updateLcd = true;
 
 	//printf("CAudioPlayerGui::updateMetaData: updateLcd %d\n", updateLcd);
 	if (updateLcd)
 		paintLCD();
 
-	if (updateScreen)
+	if (updateScreen && in_title_box)
+		m_title_is_old = true;
+	else if (updateScreen)
 		paintTitleBox();
 
 	if (updateMeta || updateScreen)
@@ -2508,7 +2549,8 @@ void CAudioPlayerGui::GetMetaData(CAudiofileExt &File)
 	{
 		//Set from Filename
 		std::string tmp = File.Filename.substr(File.Filename.rfind('/') + 1);
-		tmp = tmp.substr(0,tmp.length() - 4); //remove extension (.mp3)
+		if (File.FileType != CFile::STREAM_AUDIO)
+			tmp = tmp.substr(0, tmp.rfind('.')); //remove extension (.mp3)
 		std::string::size_type i = tmp.rfind(" - ");
 		if (i != std::string::npos)
 		{ // Trennzeichen " - " gefunden
@@ -3024,4 +3066,6 @@ void CAudioPlayerGui::cleanupCovers()
 
 	m_cover.clear();
 	m_stationlogo = false;
+	m_logo_url.clear();
+	m_logo_file.clear();
 }

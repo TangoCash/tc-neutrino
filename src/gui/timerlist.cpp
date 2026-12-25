@@ -286,6 +286,17 @@ CTimerList::~CTimerList()
 	delete Timer;
 }
 
+/* A timer without a channel, a text or a plugin, or one that ends before it
+   starts, would never do anything: names the row to look at. */
+static int cannotSave(neutrino_locale_t row)
+{
+	std::string text = g_Locale->getText(LOCALE_TIMERLIST_CANNOT_SAVE);
+	text += "\n";
+	text += g_Locale->getText(row);
+	ShowMsg(LOCALE_MESSAGEBOX_INFO, text, CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_INFO);
+	return menu_return::RETURN_REPAINT;
+}
+
 int CTimerList::exec(CMenuTarget *parent, const std::string &actionKey)
 {
 	const char *key = actionKey.c_str();
@@ -560,9 +571,11 @@ int CTimerList::exec(CMenuTarget *parent, const std::string &actionKey)
 			timerNew.eventType == CTimerd::TIMER_RECORD)
 		{
 			if (timerNew_channel_name == "---")
-				return menu_return::RETURN_REPAINT;
+				return cannotSave(LOCALE_TIMERLIST_CHANNEL);
 			if (timerNew.eventType == CTimerd::TIMER_RECORD)
 			{
+				if (timerNew.stopTime <= timerNew.alarmTime)
+					return cannotSave(LOCALE_TIMERLIST_STOPTIME);
 				recinfo.epg_id = 0;
 				recinfo.epg_starttime = 0;
 				recinfo.channel_id = timerNew.channel_id;
@@ -579,14 +592,14 @@ int CTimerList::exec(CMenuTarget *parent, const std::string &actionKey)
 		}
 		else if (timerNew.eventType == CTimerd::TIMER_REMIND)
 		{
-			if (timerNew_message == "---")
-				return menu_return::RETURN_REPAINT;
+			if (timerNew_message.empty() || timerNew_message == "---")
+				return cannotSave(LOCALE_TIMERLIST_MESSAGE);
 			data = (void *)timerNew_message.c_str();
 		}
 		else if (timerNew.eventType == CTimerd::TIMER_EXEC_PLUGIN)
 		{
 			if (timerNew_pluginName == "---")
-				return menu_return::RETURN_REPAINT;
+				return cannotSave(LOCALE_TIMERLIST_PLUGIN);
 			data = (void *)timerNew_pluginName.c_str();
 		}
 		if (timerNew.eventRepeat >= CTimerd::TIMERREPEAT_WEEKDAYS)
@@ -1026,34 +1039,10 @@ int CTimerList::show()
 			}
 			else
 			{
-				bool killTimer = true;
-				if (CRecordManager::getInstance()->RecordingStatus(timerlist[selected].channel_id))
-				{
-					CTimerd::RecordingStopInfo recinfo;
-					recinfo.channel_id = timerlist[selected].channel_id;
-					recinfo.eventID = timerlist[selected].eventID;
-					if (CRecordManager::getInstance()->IsRecording(&recinfo))
-					{
-						std::string title = "";
-						char buf1[1024];
-						CEPGData epgdata;
-						CEitManager::getInstance()->getEPGid(timerlist[selected].epg_id, timerlist[selected].epg_starttime, &epgdata);
-						memset(buf1, '\0', sizeof(buf1));
-						if (!epgdata.title.empty())
-							title = "(" + epgdata.title + ")\n";
-						snprintf(buf1, sizeof(buf1) - 1, g_Locale->getText(LOCALE_TIMERLIST_ASK_TO_DELETE), title.c_str());
-						if (ShowMsg(LOCALE_RECORDINGMENU_RECORD_IS_RUNNING, buf1, CMsgBox::mbrNo, CMsgBox::mbYesNo, NULL, 450) & CMsgBox::mbrNo)
-						{
-							killTimer = false;
-							update = false;
-						}
-					}
-				}
-				if (killTimer)
-				{
+				update = askUserOnTimerRemoval(timerlist[selected].eventID, timerlist[selected].channel_id,
+							       timerlist[selected].epg_id, timerlist[selected].epg_starttime);
+				if (update)
 					Timer->removeTimerEvent(timerlist[selected].eventID);
-					update = true;
-				}
 			}
 		}
 		else if (msg == CRCInput::RC_green)
@@ -1082,25 +1071,20 @@ int CTimerList::show()
 			loop = false;
 		}
 #endif
-		else if (msg == CRCInput::RC_help || msg == CRCInput::RC_info)
+		else if (!timerlist.empty() && (msg == CRCInput::RC_help || msg == CRCInput::RC_info))
 		{
 			CTimerd::responseGetTimer *timer = &timerlist[selected];
-			if (timer != NULL)
+			if (timer->eventType == CTimerd::TIMER_RECORD || timer->eventType == CTimerd::TIMER_REMOTEBOX || timer->eventType == CTimerd::TIMER_ZAPTO)
 			{
-				if (timer->eventType == CTimerd::TIMER_RECORD || timer->eventType == CTimerd::TIMER_ZAPTO || timer->eventType == CTimerd::TIMER_REMOTEBOX)
-				{
-					hide();
-					if (timer->epg_id != 0)
-					{
-						res = g_EpgData->show(timer->channel_id, timer->epg_id, &timer->epg_starttime);
-					}
-					else
-						ShowHint(LOCALE_MESSAGEBOX_INFO, LOCALE_EPGVIEWER_NOTFOUND);
-					if (res == menu_return::RETURN_EXIT_ALL)
-						loop = false;
-					else
-						update = true;
-				}
+				hide();
+				if (timer->epg_id != 0)
+					res = g_EpgData->show(timer->channel_id, timer->epg_id, &timer->epg_starttime);
+				else
+					ShowHint(LOCALE_MESSAGEBOX_INFO, LOCALE_EPGVIEWER_NOTFOUND);
+				if (res == menu_return::RETURN_EXIT_ALL)
+					loop = false;
+				else
+					update = true;
 			}
 		}
 		else if (CNeutrinoApp::getInstance()->listModeKey(msg))
@@ -1796,7 +1780,10 @@ int CTimerList::modifyTimer()
 					|| t_old_apids_alt  != timer_apids_alt
 				);
 	}
-	if (modified)
+	// without a stop time there is no row for it either
+	if (modified && timer->eventType == CTimerd::TIMER_RECORD && timer->stopTime != 0 && timer->stopTime <= timer->alarmTime)
+		cannotSave(LOCALE_TIMERLIST_STOPTIME);
+	else if (modified)
 	{
 		if (ShowMsg(LOCALE_TIMERLIST_SAVE, LOCALE_PERSONALIZE_APPLY_SETTINGS, CMsgBox::mbrYes, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 450, 20, true) == CMsgBox::mbrYes)
 			exec(NULL, "modifytimer");
@@ -2019,7 +2006,7 @@ bool askUserOnTimerConflict(time_t announceTime, time_t stopTime, t_channel_id c
 			CTimerd::TimerList::iterator i;
 			for (i = overlappingTimers.begin(); i != overlappingTimers.end(); i++)
 				//if ((i->eventType != CTimerd::TIMER_RECORD || !SAME_TRANSPONDER(channel_id, i->channel_id)))
-				if ((i->eventType != CTimerd::TIMER_RECORD || !SAME_TRANSPONDER(channel_id, i->channel_id && !useCI) || (useCI && i->channel_ci)))
+				if (i->eventType != CTimerd::TIMER_RECORD || !SAME_TRANSPONDER(channel_id, i->channel_id) || (useCI && i->channel_ci))
 					break;
 			if (i == overlappingTimers.end())
 				return true; // yes, add timer
@@ -2066,4 +2053,22 @@ bool askUserOnTimerConflict(time_t announceTime, time_t stopTime, t_channel_id c
 	}
 	else
 		return true;
+}
+
+bool askUserOnTimerRemoval(int timer_id, t_channel_id channel_id, uint64_t epg_id, time_t epg_starttime)
+{
+	CTimerd::RecordingStopInfo recinfo;
+	recinfo.channel_id = channel_id;
+	recinfo.eventID = timer_id;
+	if (!CRecordManager::getInstance()->IsRecording(&recinfo))
+		return true;
+
+	std::string title;
+	CEPGData epgdata;
+	if (CEitManager::getInstance()->getEPGid(epg_id, epg_starttime, &epgdata) && !epgdata.title.empty())
+		title = "(" + epgdata.title + ")\n";
+
+	char text[1024];
+	snprintf(text, sizeof(text), g_Locale->getText(LOCALE_TIMERLIST_ASK_TO_DELETE), title.c_str());
+	return (ShowMsg(LOCALE_RECORDINGMENU_RECORD_IS_RUNNING, text, CMsgBox::mbrNo, CMsgBox::mbYesNo, NULL, 450) == CMsgBox::mbrYes);
 }

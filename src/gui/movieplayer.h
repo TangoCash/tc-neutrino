@@ -252,6 +252,7 @@ class CMoviePlayerGui : public CMenuTarget
 	static CMovieBrowser* moviebrowser;
 	MI_MOVIE_INFO movie_info;
 	P_MI_MOVIE_LIST milist;
+	MI_MOVIE_INFO *movieInfoOf(const CFile &file);
 	std::string recording_to_play;
 	bool recording_done;
 	bool selecting;
@@ -270,7 +271,12 @@ class CMoviePlayerGui : public CMenuTarget
 	bool av_radio;		// web radio in the background: the bars alone
 	bool av_repaint;
 	int av_prozent, av_minute, av_playstate;
+	time_t av_clock;	// the minute the bar's clock shows
+	/* until when (time_monotonic_ms()) a title picked by left/right in the
+	   play list waits for OK; 0: none does */
+	int64_t av_vzap_end;
 	void keepInfoViewer();
+	void dropInfoViewer();
 	void waitAudioView(neutrino_msg_t *msg, neutrino_msg_data_t *data);
 	/* a live stream from a UPnP server or a script: its length is only
 	   what has been buffered so far, so there is no position or remaining
@@ -291,7 +297,12 @@ class CMoviePlayerGui : public CMenuTarget
 	CFileFilter filefilter_audio;
 	CFileList filelist;
 	CFileList::iterator filelist_it;
+	/* the file that plays was taken out of filelist: filelist_it is at the
+	   one that comes next, or at the end */
+	bool playing_removed;
 	CFileList::iterator vzap_it;
+	/* vzap_it is at a file picked by left/right, not at the one that plays */
+	bool vzap_picked;
 	void set_vzap_it(bool up);
 	bool fromInfoviewer;
 	std::string Path_local;
@@ -473,8 +484,10 @@ class CMoviePlayerGui : public CMenuTarget
 	   the user is looking at */
 	bool getLiveUrl(const std::string &url, const std::string &script, std::string &realUrl, std::string &_pretty_name, std::string &info1, std::string &info2, std::string &header, std::string &url2);
 	bool IsAudioPlaying() { return is_audio_playing; };
-	/* the PTS of what is heard now (90 kHz); false: nothing plays */
-	bool GetAudioPts(uint64_t &pts);
+	/* the PTS of what is heard now (90 kHz); false: nothing plays, or the
+	   player is busy just now */
+	/* static: getInstance() would wait for the mutex this does not wait for */
+	static bool GetAudioPts(uint64_t &pts);
 	bool IsLive() { return is_live; };
 	void showMovieInfo();
 };

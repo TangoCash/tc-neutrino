@@ -43,9 +43,11 @@
 #include "debug.h"
 #include "timermanager.h"
 #include "timerwake.h"
+#include "timerclock.h"
 #include "timerepg.h"
 #include <system/set_threadname.h>
 
+#include <driver/abstime.h>
 #include <driver/display.h>
 
 extern bool timeset;
@@ -123,22 +125,24 @@ void* CTimerManager::timerThread(void *arg)
 #endif
 
 	int sleeptime=(timerd_debug)?10:20;
+	const time_t began = time_monotonic();
 	while(1)
 	{
 		if(!timerManager->m_isTimeSet)
 		{ // time not set yet
-			if (timeset)
+			if (timerclock::known(timeset, time_monotonic() - began, timerclock::kernelState()))
 			{
-				dprintf("sectionsd says \"time ok\"\n");
+				if (!timeset)
+					printf("[timerd] no time received, going by the clock a time service keeps\n");
+				dprintf("time ok\n");
 				timerManager->m_isTimeSet=true;
 				timerManager->loadEventsFromConfig();
 			}
 			else
 			{
 				dprintf("waiting for time to be set\n");
-				wait.tv_sec = time(NULL) + 5 ;
-				wait.tv_nsec = 0;
-				pthread_cond_timedwait(&dummy_cond, &dummy_mutex, &wait);
+				// Not until a time of day: that is what may still be set back.
+				sleep(5);
 			}
 		}
 		else
@@ -185,7 +189,8 @@ void* CTimerManager::timerThread(void *arg)
 					{
 						event->setState(CTimerd::TIMERSTATE_ISRUNNING);
 						dprintf("firing event\n");
-						event->fireEvent();										// fire event specific handler
+						if (event->calledOff != event->alarmTime)
+							event->fireEvent();									// fire event specific handler
 						if(event->stopTime == 0)					// if event needs no stop event
 							event->setState(CTimerd::TIMERSTATE_HASFINISHED);
 						timerManager->m_saveEvents = true;
@@ -339,6 +344,19 @@ bool CTimerManager::stopEvent(int peventID)
 		res = false;
 	pthread_mutex_unlock(&tm_eventsMutex);
 	return res;
+}
+
+//------------------------------------------------------------
+void CTimerManager::callOff(CTimerd::CTimerEventTypes type)
+{
+	pthread_mutex_lock(&tm_eventsMutex);
+	for (CTimerEventMap::iterator it = events.begin(); it != events.end(); ++it)
+	{
+		CTimerEvent *event = it->second;
+		if (event->eventType == type && event->eventState == CTimerd::TIMERSTATE_PREANNOUNCE)
+			event->calledOff = event->alarmTime;
+	}
+	pthread_mutex_unlock(&tm_eventsMutex);
 }
 
 //------------------------------------------------------------
@@ -526,7 +544,7 @@ int CTimerManager::adjustEvent(int peventID, time_t announceTime, time_t alarmTi
 	return res;
 }
 // ---------------------------------------------------------------------------------
-void CTimerManager::loadEventsFromConfig()
+void CTimerManager::loadEventsFromConfig(bool clock_right)
 {
 	// Until the clock is set a reader sees an empty list. Once for the file.
 	size_t before = events.size();
@@ -549,7 +567,8 @@ void CTimerManager::loadEventsFromConfig()
 			std::string id=ostr.str();
 			CTimerd::CTimerEventTypes type=(CTimerd::CTimerEventTypes)config.getInt32 ("EVENT_TYPE_"+id,0);
 			dprintf("loading timer %d, id %s, EVENT_TYPE %d\n",i,id.c_str(),type);
-			time_t now = time(NULL);
+			// By a clock that may be wrong none of them is too old.
+			time_t now = clock_right ? time(NULL) : 0;
 			switch(type)
 			{
 				case CTimerd::TIMER_SHUTDOWN :
@@ -801,6 +820,13 @@ bool CTimerManager::shutdown()
 	pthread_join(thrTimer, NULL);
 	dprintf("Timermanager thread terminated\n");
 
+	/* Until the clock was known to be right the saved timers stayed in the
+	   file. They are read now where a change would be written in their place,
+	   and where the clock is right after all, for the wakeup below. */
+	const bool clock_right = m_isTimeSet || timerclock::known(timeset, timerclock::kBroadcastOnlyS, timerclock::kernelState());
+	if (!m_isTimeSet && (m_saveEvents || clock_right))
+		loadEventsFromConfig(clock_right);
+
 	if (m_saveEvents)
 	{
 		dprintf("shutdown: saving config\n");
@@ -814,17 +840,22 @@ bool CTimerManager::shutdown()
 		return false;
 	}
 
+	const time_t now = time(NULL);
 	CTimerEventMap::iterator pos = events.begin();
 	for (; pos != events.end(); ++pos)
 	{
 		CTimerEvent *event = pos->second;
+		// One that was over when it was read: the thread that finds its next turn is gone.
+		if (event->eventState == CTimerd::TIMERSTATE_HASFINISHED &&
+		    event->eventRepeat != CTimerd::TIMERREPEAT_ONCE && event->repeatCount != 1)
+			event->Reschedule();
 		dprintf("shutdown: timer type %d state %d announceTime: %" PRId64 "\n", event->eventType, event->eventState, (int64_t)event->announceTime);
 		bool standby_on_timer = (event->eventType == CTimerd::TIMER_STANDBY && static_cast<CTimerEvent_Standby*>(event)->standby_on); // wakeup without CEC-on from deep standby
 
 		if ((event->eventType == CTimerd::TIMER_RECORD ||
 			event->eventType == CTimerd::TIMER_EXEC_PLUGIN ||
 			event->eventType == CTimerd::TIMER_ZAPTO || standby_on_timer) &&
-			event->eventState < CTimerd::TIMERSTATE_ISRUNNING)
+			event->eventState < CTimerd::TIMERSTATE_ISRUNNING && (clock_right || event->alarmTime >= now))
 		{
 			// We wake up only for Records and Zaptos and Standby-ON
 			wake.add(event->eventType, event->announceTime, event->alarmTime,

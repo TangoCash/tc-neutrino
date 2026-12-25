@@ -477,8 +477,18 @@ int my_system(int argc, const char *arg, ...)
 			ret = 0;
 			/* for a detached command the shell that started it, which ends
 			   at once */
-			waitpid(pid, &childExit, 0);
-			if (WEXITSTATUS(childExit) != 0)
+			pid_t waited;
+			while ((waited = waitpid(pid, &childExit, 0)) == -1 && errno == EINTR)
+				;
+			/* Without a status nobody knows how the command ended, so it
+			   does not count as done. A command ended by a signal has no
+			   exit code: report the one a shell gives it, 128 plus the
+			   number of the signal. */
+			if (waited == -1)
+				ret = -errno;
+			else if (WIFSIGNALED(childExit))
+				ret = (signed char)(128 + WTERMSIG(childExit));
+			else if (WEXITSTATUS(childExit) != 0)
 				ret = (signed char)WEXITSTATUS(childExit);
 			break;
 	}
@@ -1022,7 +1032,11 @@ std::string cutString(const std::string str, int msgFont, const int width)
 			return ret;
 		do
 		{
-			ret = ret.substr(0, ret.length() - 1);
+			// all bytes of the last character: the font stops at a part of one
+			size_t end = ret.length() - 1;
+			while (end > 0 && ((unsigned char) ret[end] & 0xc0) == 0x80)
+				end--;
+			ret.resize(end);
 			sw = msgFont_->getRenderWidth(ret);
 		}
 		while (sw + zw > width);
@@ -2759,6 +2773,39 @@ std::string encodeUrl(std::string txt)
 	curl_free(str);
 
 	return txt;
+}
+
+/* A name or a password as a part of the proxy address. A "#", "/", "?" or "@"
+   would end the part, so what is neither letter, digit nor one of -._~ goes in
+   as %XX. A "%" stays as typed: the readers of the address decode %XX, as
+   libcurl does for CURLOPT_PROXYUSERPWD, so one spelling means the same to
+   both. */
+static std::string proxyAddressPart(const std::string &text)
+{
+	std::string part = encodeUrl(text);
+	return str_replace("%25", "%", part);
+}
+
+std::string proxyAddress(const std::string &server, const std::string &user, const std::string &password)
+{
+	if (server.empty())
+		return "";
+
+	std::string address = "http://";
+	if (!user.empty())
+		address += proxyAddressPart(user) + ":" + proxyAddressPart(password) + "@";
+	return address + server;
+}
+
+void exportProxySettings()
+{
+	const std::string address = proxyAddress(settingsText(g_settings.softupdate_proxyserver),
+						 settingsText(g_settings.softupdate_proxyusername),
+						 settingsText(g_settings.softupdate_proxypassword));
+	if (address.empty())
+		unsetenv("http_proxy");
+	else
+		setenv("http_proxy", address.c_str(), 1);
 }
 
 bool isDigitWord(std::string str)

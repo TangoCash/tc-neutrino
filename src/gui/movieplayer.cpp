@@ -952,6 +952,8 @@ void CMoviePlayerGui::Init(void)
 	av_radio = false;
 	av_repaint = false;
 	av_prozent = av_minute = av_playstate = -1;
+	av_clock = 0;
+	av_vzap_end = 0;
 	is_live = false;
 
 	frameBuffer = CFrameBuffer::getInstance();
@@ -1040,7 +1042,9 @@ void CMoviePlayerGui::Init(void)
 	info_1 = "";
 	info_2 = "";
 	filelist_it = filelist.end();
+	playing_removed = false;
 	vzap_it = filelist_it;
+	vzap_picked = false;
 	fromInfoviewer = false;
 	keyPressed = CMoviePlayerGui::PLUGIN_PLAYSTATE_NORMAL;
 	isScriptPlay = false;
@@ -1174,6 +1178,13 @@ int CMoviePlayerGui::exec(CMenuTarget * parent, const std::string & actionKey)
 	if (parent)
 		parent->hide();
 
+	/* The file selection turns the clock on when it closes, for the playback
+	   that may follow, and so does the start of a playback. Opened from a menu
+	   the clock is off; left running it would paint itself over the menu, whose
+	   next paint blocks it with that picture left on screen. A clock that is
+	   only blocked counts as on: the playback gets it going again. */
+	const bool clock_on = CInfoClock::getInstance()->isRun();
+
 	if (actionKey == "fileplayback_video" || actionKey == "fileplayback_audio" || actionKey == "tsmoviebrowser")
 	{
 		if (actionKey == "fileplayback_video") {
@@ -1292,6 +1303,7 @@ int CMoviePlayerGui::exec(CMenuTarget * parent, const std::string & actionKey)
 		while (repeat_mode || filelist_it != filelist.end());
 	}
 	selecting = false;
+	CInfoClock::getInstance()->enableInfoClock(clock_on);
 
 	bookmarkmanager->flush();
 
@@ -1558,6 +1570,7 @@ void CMoviePlayerGui::ClearQueue()
 	repeat_mode = REPEAT_OFF;
 	filelist.clear();
 	filelist_it = filelist.end();
+	playing_removed = false;
 	milist.clear();
 }
 
@@ -1600,6 +1613,19 @@ void CMoviePlayerGui::makeFilename()
 	}
 }
 
+/* The movie browser's data of a file in the playlist, found by the file:
+   the playlist dialog edits and sorts filelist, but not milist. */
+MI_MOVIE_INFO *CMoviePlayerGui::movieInfoOf(const CFile &file)
+{
+	if (isMovieBrowser) {
+		for (size_t i = 0; i < milist.size(); i++) {
+			if (milist[i]->file.Name == file.Name)
+				return milist[i];
+		}
+	}
+	return NULL;
+}
+
 bool CMoviePlayerGui::prepareFile(CFile *file)
 {
 	bool ret = true;
@@ -1616,9 +1642,9 @@ bool CMoviePlayerGui::prepareFile(CFile *file)
 	}
 	if (isMovieBrowser) {
 		if (filelist_it != filelist.end()) {
-			unsigned idx = filelist_it - filelist.begin();
-			if(milist.size() > idx){
-				p_movie_info = milist[idx];
+			MI_MOVIE_INFO *mi = movieInfoOf(*file);
+			if (mi) {
+				p_movie_info = mi;
 				startposition = p_movie_info->bookmarks.start > 0 ? p_movie_info->bookmarks.start*1000 : -1;
 				printf("CMoviePlayerGui::prepareFile: file %s start %d\n", file_name.c_str(), startposition);
 			}
@@ -2054,7 +2080,9 @@ bool CMoviePlayerGui::StartWebtv(void)
 	 * yet, and the driver oopses in NEXUS_P_HwPidChannel_GetStatus.
 	 * The player starts the decoder itself. */
 	printf("[movieplayer] %s: VU+ ARM, setBlank(false) skipped\n", __func__);
-#else
+#elif !HAVE_CST_HARDWARE
+	/* CST: libcoolstream unblanks with the first new picture. Here, before
+	 * the stream is open, the last picture of the old one would show again. */
 	if (videoDecoder->getBlank())
 		videoDecoder->setBlank(false);
 #endif
@@ -3154,7 +3182,8 @@ bool CMoviePlayerGui::PlayFileStart(void)
 #if BOXMODEL_VUPLUS_ARM
 	/* see StartWebtv() */
 	printf("[movieplayer] %s: VU+ ARM, setBlank(false) skipped\n", __func__);
-#else
+#elif !HAVE_CST_HARDWARE
+	/* CST: see StartWebtv() */
 	if (is_file_player && videoDecoder->getBlank())
 		videoDecoder->setBlank(false);
 #endif
@@ -3166,8 +3195,12 @@ bool CMoviePlayerGui::PlayFileStart(void)
 	   after a few seconds. Sound alone found only after the start gets
 	   the picture on the OSD (CAudioView). */
 	bool av_still = false;
-	if (this == instance_mp && timeshift == TSHIFT_MODE_OFF && (is_audio_playing || filefilter_audio.matchFilter(file_name)))
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+	/* what may bring video after all - a playlist, a container the video
+	   browser lists too - starts without it */
+	if (this == instance_mp && timeshift == TSHIFT_MODE_OFF && filefilter_audio.matchFilter(file_name) && !filefilter_video.matchFilter(file_name))
 		av_still = frameBuffer->showFrame(CAudioView::picture("mp3.jpg"));
+#endif
 	mutex.lock();
 	if (playback) {
 		playback->Open(is_file_player ? PLAYMODE_FILE : PLAYMODE_TS);
@@ -3249,9 +3282,10 @@ bool CMoviePlayerGui::PlayFileStart(void)
 		playstate = CMoviePlayerGui::PLAY;
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 		/* sound alone: the picture, the bars, the infobar kept up */
-		if (av_prepared && (is_audio_playing || !playback->HasVideo())) {
+		if (av_prepared && !playback->HasVideo()) {
 			audio_view = true;
 			av_repaint = true;
+			av_vzap_end = 0;
 			CAudioView::getInstance()->start(!av_still);
 		} else if (av_prepared)
 			CAudioView::getInstance()->cancel();
@@ -3367,19 +3401,15 @@ void CMoviePlayerGui::quickZap(neutrino_msg_t msg)
 		}
 		else if (!filelist.empty())
 		{
-			if (filelist_it < (filelist.end() - 1))
+			CFileList::iterator next = filelist_it;
+			if (!playing_removed && next != filelist.end())
+				++next;
+			if (next == filelist.end() && repeat_mode == REPEAT_ALL)
+				next = filelist.begin();
+			if (next != filelist.end())
 			{
 				playstate = CMoviePlayerGui::STOPPED;
-				++filelist_it;
-			}
-			else if (repeat_mode == REPEAT_ALL)
-			{
-				playstate = CMoviePlayerGui::STOPPED;
-				++filelist_it;
-				if (filelist_it == filelist.end())
-				{
-					filelist_it = filelist.begin();
-				}
+				filelist_it = next;
 			}
 		}
 		else if (msg == (neutrino_msg_t) g_settings.key_quickzap_up && timeshift)
@@ -3397,7 +3427,7 @@ void CMoviePlayerGui::quickZap(neutrino_msg_t msg)
 			keyPressed = CMoviePlayerGui::PLUGIN_PLAYSTATE_PREV;
 			ClearQueue();
 		}
-		else if (filelist.size() > 1)
+		else if (filelist.size() > 1 || playing_removed)
 		{
 			if (filelist_it != filelist.begin())
 			{
@@ -3413,6 +3443,61 @@ void CMoviePlayerGui::quickZap(neutrino_msg_t msg)
 	}
 }
 
+/* Where playback goes on in a playlist the dialog has edited: at the file that
+   was at place. With that one taken out, removed is set and it is the entry
+   behind the nearest one ahead of it that is left, or the first with none left
+   there. When removed was set before, place is that of the next file. */
+static CFileList::iterator findPlaying(CFileList &list, size_t place, bool &removed)
+{
+	CFileList::iterator ahead = list.end();
+	for (CFileList::iterator it = list.begin(); it != list.end(); ++it) {
+		if (!removed && it->Place == place)
+			return it;
+		if (it->Place && it->Place < place && (ahead == list.end() || it->Place > ahead->Place))
+			ahead = it;
+	}
+	removed = true;
+	return ahead == list.end() ? list.begin() : ahead + 1;
+}
+
+/* whether CNeutrinoApp::handleMsg() opens a window for it during playback:
+   the channel list, the sleep timer or the video mode on a key, a menu, a
+   dialog or a message on an event */
+static bool opensWindow(neutrino_msg_t msg)
+{
+	switch (msg) {
+		case NeutrinoMessages::SHOW_MAINMENU:
+		case NeutrinoMessages::POWER_MENU:
+		case NeutrinoMessages::RESTART:
+		case NeutrinoMessages::REBOOT:
+		case NeutrinoMessages::ANNOUNCE_ZAPTO:
+		case NeutrinoMessages::ANNOUNCE_SLEEPTIMER:
+		case NeutrinoMessages::ANNOUNCE_SHUTDOWN:
+		case NeutrinoMessages::SLEEPTIMER:
+		case NeutrinoMessages::REMIND:
+		case NeutrinoMessages::LOCK_RC:
+		case NeutrinoMessages::EVT_POPUP:
+		case NeutrinoMessages::EVT_EXTMSG:
+		case NeutrinoMessages::EVT_API_MESSAGE:
+		case NeutrinoMessages::EVT_START_PLUGIN:
+		case NeutrinoMessages::EVT_ADZAP:
+		case NeutrinoMessages::EVT_CA_MESSAGE:
+		case NeutrinoMessages::EVT_HOTPLUG:
+		case NeutrinoMessages::EVT_FORMAT_DRIVE:
+			return true;
+		case NeutrinoMessages::ANNOUNCE_RECORD:
+			return g_settings.recording_startstop_msg;
+		default:
+			break;
+	}
+	return msg <= CRCInput::RC_MaxRC &&
+		(msg == CRCInput::RC_ok ||
+		 (msg == CRCInput::RC_mode && g_settings.key_format_mode_active) ||
+		 msg == (neutrino_msg_t) g_settings.key_zaphistory ||
+		 msg == (neutrino_msg_t) g_settings.key_current_transponder ||
+		 msg == (neutrino_msg_t) g_settings.key_sleep);
+}
+
 void CMoviePlayerGui::PlayFileLoop(void)
 {
 	bool first_start = true;
@@ -3424,6 +3509,9 @@ void CMoviePlayerGui::PlayFileLoop(void)
 	int position_tmp = 0;
 #endif
 	bool at_eof = !(playstate >= CMoviePlayerGui::PLAY);;
+	// at the end of the list no other file has come: it is still the one taken out
+	if (filelist_it != filelist.end())
+		playing_removed = false;
 	keyPressed = CMoviePlayerGui::PLUGIN_PLAYSTATE_NORMAL;
 
 	// bisectional jumps
@@ -3448,7 +3536,7 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				break;
 		}
 
-		if (audio_view)
+		if (audio_view && !CScreenSaver::getInstance()->isActive())
 			keepInfoViewer();
 
 		neutrino_msg_t msg = 0;
@@ -3622,6 +3710,14 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			if (CScreenSaver::getInstance()->canStart() && !CScreenSaver::getInstance()->isActive())
 			{
 				videoDecoder->setBlank(true);
+				if (audio_view) {
+					/* The bar down, or its timer goes on painting it
+					   over the screensaver. That one also takes the
+					   picture off the video plane, where it cannot
+					   be shown again beside the player. */
+					dropInfoViewer();
+					CAudioView::getInstance()->pictureToOsd();
+				}
 				CScreenSaver::getInstance()->Start();
 			}
 		}
@@ -3650,16 +3746,22 @@ void CMoviePlayerGui::PlayFileLoop(void)
 		    (position >= 300000 || (duration < 300000 && (position > (duration /2)))))
 			makeScreenShot(true);
 
+		// OK that starts the title picked by left/right opens nothing
+		if (opensWindow(msg) && !(msg == CRCInput::RC_ok && av_vzap_end))
+			dropInfoViewer();
 		if (msg == (neutrino_msg_t) g_settings.mpkey_plugin) {
+			dropInfoViewer();
 			g_Plugins->startPlugin_by_name(g_settings.movieplayer_plugin.c_str ());
 		} else if (msg == (neutrino_msg_t) g_settings.mpkey_stop) {
 			bool timeshift_stopped = false;
 
 			if (timeshift != TSHIFT_MODE_OFF)
 			{
-				if (CRecordManager::getInstance()->Timeshift())
+				if (CRecordManager::getInstance()->Timeshift()) {
+					disableOsdElements(NO_MUTE);
 					timeshift_stopped = CRecordManager::getInstance()->ShowMenu();
-				else // timeshift playback still active, but recording already stopped
+					enableOsdElements(NO_MUTE);
+				} else // timeshift playback still active, but recording already stopped
 					timeshift_stopped = true;
 			}
 
@@ -3677,13 +3779,21 @@ void CMoviePlayerGui::PlayFileLoop(void)
 					callInfoViewer();
 					break;
 				case SNeutrinoSettings::VZAP:
-					if (fromInfoviewer)
+					/* a standing infobar has no loop of its own that
+					   would hand the key over */
+					if (fromInfoviewer || audio_view)
 					{
 						set_vzap_it(msg == CRCInput::RC_right);
 						reset_vzap_it = false;
 						fromInfoviewer = false;
 					}
 					callInfoViewer(reset_vzap_it);
+					if (audio_view)
+					{
+						int sec = g_settings.handling_infobar[is_audio_playing ? SNeutrinoSettings::HANDLING_INFOBAR_MEDIA_AUDIO : SNeutrinoSettings::HANDLING_INFOBAR_MEDIA_VIDEO];
+						av_vzap_end = time_monotonic_ms() + (sec > 0 ? sec : 10) * 1000;
+						av_repaint = false;
+					}
 					break;
 				case SNeutrinoSettings::VOLUME:
 					g_volume->setVolume(msg);
@@ -3696,14 +3806,15 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			quickZap(msg);
 		} else if (msg == CRCInput::RC_previoussong || msg == CRCInput::RC_nextsong) {
 			quickZap(msg);
-		} else if (fromInfoviewer && msg == CRCInput::RC_ok) {
-			if (!filelist.empty() && (filelist_it != vzap_it))
+		} else if ((fromInfoviewer || av_vzap_end) && msg == CRCInput::RC_ok) {
+			if (!filelist.empty() && vzap_picked)
 			{
 				printf("CMoviePlayerGui::%s: start playlist movie #%d\n", __func__, (int)(vzap_it - filelist.begin()));
 				playstate = CMoviePlayerGui::STOPPED;
 				filelist_it = vzap_it;
 			}
 			fromInfoviewer = false;
+			av_vzap_end = 0;
 		} else if (timeshift == TSHIFT_MODE_OFF && !isWebChannel && (msg == (neutrino_msg_t) g_settings.mpkey_next_repeat_mode)) {
 			repeat_mode = (repeat_mode_enum)((int)repeat_mode + 1);
 			if (repeat_mode > (int) REPEAT_ALL)
@@ -3711,8 +3822,10 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			g_settings.movieplayer_repeat_on = repeat_mode;
 			callInfoViewer();
 		} else if (msg == (neutrino_msg_t) g_settings.key_next43mode) {
+			dropInfoViewer();
 			g_videoSettings->next43Mode();
 		} else if (msg == (neutrino_msg_t) g_settings.key_switchformat) {
+			dropInfoViewer();
 			g_videoSettings->SwitchFormat();
 		} else if (msg == (neutrino_msg_t) g_settings.mpkey_play && handle_key_play) {
 			if (time_forced) {
@@ -3728,12 +3841,16 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				if (timeshift == TSHIFT_MODE_OFF)
 					callInfoViewer();
 			} else if (!filelist.empty()) {
+				dropInfoViewer();
 				disableOsdElements(MUTE);
 				CFileBrowser *playlist = new CFileBrowser();
 				CFile *pfile = NULL;
-				int selected = std::distance( filelist.begin(), filelist_it );
+				const size_t place = std::distance( filelist.begin(), filelist_it ) + 1;
+				const bool listed = playing_removed || filelist_it != filelist.end();
+				for (size_t i = 0; i < filelist.size(); i++)
+					filelist[i].Place = i + 1;
 				filelist_it = filelist.end();
-				if (playlist->playlist_manager(filelist, selected, is_audio_playing))
+				if (playlist->playlist_manager(filelist, std::min(place, filelist.size()) - 1, is_audio_playing))
 				{
 					playstate = CMoviePlayerGui::STOPPED;
 					CFile *sfile = NULL;
@@ -3746,9 +3863,12 @@ void CMoviePlayerGui::PlayFileLoop(void)
 					}
 				}
 				else {
-					if (!filelist.empty())
-						filelist_it = filelist.begin() + selected;
+					filelist_it = filelist.end();
+					if (listed && !filelist.empty())
+						filelist_it = findPlaying(filelist, place, playing_removed);
 				}
+				vzap_it = filelist_it;
+				vzap_picked = false;
 				delete playlist;
 				enableOsdElements(MUTE);
 			}
@@ -3774,22 +3894,33 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			//if (timeshift == TSHIFT_MODE_OFF)
 				callInfoViewer();
 		} else if (msg == (neutrino_msg_t) g_settings.mpkey_bookmark) {
+			dropInfoViewer();
+			disableOsdElements(NO_MUTE);
 #if HAVE_CST_HARDWARE || HAVE_ARM_HARDWARE
                         if (selectChapter() != 0)
 #endif
 				handleMovieBrowser((neutrino_msg_t) g_settings.mpkey_bookmark, position);
+			enableOsdElements(NO_MUTE);
 			update_lcd = true;
 			clearSubtitle();
 		} else if (msg == (neutrino_msg_t) g_settings.mpkey_audio) {
+			dropInfoViewer();
+			disableOsdElements(NO_MUTE);
 			selectAudioPid();
+			enableOsdElements(NO_MUTE);
 			update_lcd = true;
 			clearSubtitle();
 		} else if (msg == (neutrino_msg_t) g_settings.mpkey_subtitle) {
+			dropInfoViewer();
+			disableOsdElements(NO_MUTE);
 			selectSubtitle();
+			enableOsdElements(NO_MUTE);
 			update_lcd = true;
 			clearSubtitle();
 		} else if (msg == (neutrino_msg_t) g_settings.mpkey_time) {
 			FileTimeOSD->switchMode(position, duration);
+			// the mode chosen now replaces one still waiting to come back
+			FileTimeOSD->setRestore(false);
 			time_forced = false;
 			FileTimeOSD->setMpTimeForced(false);
 			FileTimeOSD_tmp = -1;
@@ -3878,6 +4009,7 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			int mm = ss/60;
 			ss -= mm * 60;
 			std::string Value = to_string(hh/10) + to_string(hh%10) + ":" + to_string(mm/10) + to_string(mm%10) + ":" + to_string(ss/10) + to_string(ss%10);
+			dropInfoViewer();
 			CTimeInput jumpTime (LOCALE_MPKEY_GOTO, &Value, NONEXISTANT_LOCALE, NONEXISTANT_LOCALE, NULL, &cancel);
 			jumpTime.exec(NULL, "");
 			jumpTime.hide();
@@ -3885,9 +4017,16 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				SetPosition(1000 * (hh * 3600 + mm * 60 + ss), true);
 
 		} else if (msg == CRCInput::RC_help) {
+			dropInfoViewer();
 			disableOsdElements(NO_MUTE);
 			showHelp();
 			enableOsdElements(NO_MUTE);
+		} else if (audio_view && (msg == CRCInput::RC_info || msg == CRCInput::RC_tv || msg == CRCInput::RC_radio)) {
+			// the infobar stands already: what the keys do while it is up
+			dropInfoViewer();
+			showMovieInfo();
+			update_lcd = true;
+			clearSubtitle();
 		} else if (msg == CRCInput::RC_info) {
 			callInfoViewer();
 			update_lcd = true;
@@ -3899,8 +4038,10 @@ void CMoviePlayerGui::PlayFileLoop(void)
 			clearSubtitle();
 #endif
 		} else if (timeshift != TSHIFT_MODE_OFF && (msg == CRCInput::RC_text || msg == CRCInput::RC_epg || msg == NeutrinoMessages::SHOW_EPG)) {
-			bool restore = FileTimeOSD->IsVisible();
+			// kill() switches the playing time off, so its mode is kept
+			const CTimeOSD::mode time_mode = FileTimeOSD->getMode();
 			FileTimeOSD->kill();
+			disableOsdElements(NO_MUTE);
 
 			if (g_settings.movieplayer_display_playtime)
 				updateLcd(false); // force title
@@ -3914,9 +4055,13 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				tuxtx_main(g_RemoteControl->current_PIDs.PIDs.vtxtpid, 0, 2);
 				frameBuffer->paintBackground();
 			}
-			if (restore)
-				FileTimeOSD->show(position);
+			enableOsdElements(NO_MUTE);
+			if (time_mode != CTimeOSD::MODE_HIDE) {
+				FileTimeOSD->setMode(time_mode);
+				FileTimeOSD->update(position, duration);
+			}
 		} else if (msg == NeutrinoMessages::SHOW_EPG) {
+			dropInfoViewer();
 			showMovieInfo();
 		} else if (msg == NeutrinoMessages::EVT_SUBT_MESSAGE) {
 			showSubtitle(data);
@@ -3945,15 +4090,20 @@ void CMoviePlayerGui::PlayFileLoop(void)
 		} else if (CNeutrinoApp::getInstance()->listModeKey(msg)) {
 			// do nothing
 		} else if (msg == (neutrino_msg_t) CRCInput::RC_setup) {
+			dropInfoViewer();
 			CNeutrinoApp::getInstance()->handleMsg(NeutrinoMessages::SHOW_MAINMENU, 0);
 			update_lcd = true;
 		} else if (msg == CRCInput::RC_red || msg == CRCInput::RC_green || msg == CRCInput::RC_yellow || msg == CRCInput::RC_blue ) {
 			//maybe move FileTimeOSD->kill to Usermenu to simplify this call
-			bool restore = FileTimeOSD->IsVisible();
+			const CTimeOSD::mode time_mode = FileTimeOSD->getMode();
 			FileTimeOSD->kill();
+			dropInfoViewer();
 			CNeutrinoApp::getInstance()->usermenu.showUserMenu(msg);
-			if (restore)
-				FileTimeOSD->show(position);
+			// a standing infobar has hidden the time itself and brings it back
+			if (time_mode != CTimeOSD::MODE_HIDE) {
+				FileTimeOSD->setMode(time_mode);
+				FileTimeOSD->update(position, duration);
+			}
 			update_lcd = true;
 		} else {
 			if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all) {
@@ -3994,7 +4144,8 @@ void CMoviePlayerGui::PlayFileLoop(void)
 		makeScreenShot(true);
 
 	if (at_eof && !filelist.empty()) {
-		if (filelist_it != filelist.end() && repeat_mode != REPEAT_TRACK)
+		// for a file taken out of the list it is at the next one already
+		if (filelist_it != filelist.end() && repeat_mode != REPEAT_TRACK && !playing_removed)
 			++filelist_it;
 
 		if (filelist_it == filelist.end() && repeat_mode == REPEAT_ALL)
@@ -4009,11 +4160,15 @@ void CMoviePlayerGui::PlayFileEnd(bool restore)
 		coreapi::archive::notePlaying(std::string());
 		coreapi::playback::end();
 	}
-	if (filelist_it == filelist.end())
+	if (filelist_it == filelist.end()) {
 		FileTimeOSD->kill();
+		// hidden by the infobar or a menu it would come back later, over live TV
+		FileTimeOSD->setRestore(false);
+	}
 	clearSubtitle();
 	if (audio_view) {
 		audio_view = false;
+		av_vzap_end = 0;
 		CAudioView::getInstance()->stop();
 		g_InfoViewer->killTitle();
 	}
@@ -4118,9 +4273,14 @@ void CMoviePlayerGui::PlayFileEnd(bool restore)
 void CMoviePlayerGui::set_vzap_it(bool up)
 {
 	//printf("CMoviePlayerGui::%s: vzap_it: %d count %s\n", __func__, (int)(vzap_it - filelist.begin()), up ? "up" : "down");
+	if (filelist.empty())
+		return;
+	/* A file taken out of the list plays between two entries: right goes to
+	   the one at filelist_it, left to the one ahead of it. */
+	const bool between = playing_removed && !vzap_picked;
 	if (up)
 	{
-		if (vzap_it < (filelist.end() - 1))
+		if (!between && vzap_it < (filelist.end() - 1))
 			++vzap_it;
 	}
 	else
@@ -4128,6 +4288,10 @@ void CMoviePlayerGui::set_vzap_it(bool up)
 		if (vzap_it > filelist.begin())
 			--vzap_it;
 	}
+	if (between)
+		vzap_picked = vzap_it != (up ? filelist.end() : filelist_it);
+	else if (!playing_removed)
+		vzap_picked = vzap_it != filelist_it;
 	//printf("CMoviePlayerGui::%s: vzap_it: %d\n", __func__, (int)(vzap_it - filelist.begin()));
 }
 
@@ -4181,6 +4345,7 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 	{
 		//printf("CMoviePlayerGui::%s: init_vzap_it\n", __func__);
 		vzap_it = filelist_it;
+		vzap_picked = false;
 	}
 
 	if (timeshift != TSHIFT_MODE_OFF) {
@@ -4226,17 +4391,37 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 #endif
 	}
 
+	/* A file picked by left/right that the movie browser has no data of:
+	   nothing is read of it yet, so its name says which one it is. */
+	if (vzap_picked && !movieInfoOf(*vzap_it)) {
+		// its own name, else the last part of the path, or all of it
+		std::string name = vzap_it->Url.empty() ? "" : vzap_it->Name;
+		if (name.empty()) {
+			const std::string &path = vzap_it->Url.empty() ? vzap_it->Name : vzap_it->Url;
+			name = path.substr(path.find_last_of('/') + 1);
+			if (name.empty())
+				name = path;
+			std::replace(name.begin(), name.end(), '_', ' ');
+		}
+		if (g_settings.movieplayer_display_playtime)
+			updateLcd(false); // force title
+		g_InfoViewer->stay_up = audio_view;
+		g_InfoViewer->showMovieTitle(playstate, 0, name, "", "", duration, position, repeat_mode);
+		g_InfoViewer->stay_up = false;
+		return;
+	}
+
 	if (p_movie_info) {
 
 		MI_MOVIE_INFO *mi;
 		mi = p_movie_info;
 		if (!filelist.empty() && g_settings.mode_left_right_key_tv == SNeutrinoSettings::VZAP)
 		{
-			if (vzap_it <= filelist.end()) {
-				unsigned idx = vzap_it - filelist.begin();
-				//printf("CMoviePlayerGui::%s: idx: %d\n", __func__, idx);
-				if(milist.size() > idx)
-					mi = milist[idx];
+			// a file taken out of the list keeps its own data while it plays
+			if (vzap_it != filelist.end() && (vzap_picked || !playing_removed)) {
+				MI_MOVIE_INFO *listed = movieInfoOf(*vzap_it);
+				if (listed)
+					mi = listed;
 			}
 		}
 
@@ -4247,8 +4432,11 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 		if (g_settings.movieplayer_display_playtime)
 			updateLcd(false); // force title
 		g_InfoViewer->stay_up = audio_view;
+		/* Virtual zap is for the loop of an infobar that goes again. On one
+		   that stands it would only keep the button bar from being painted
+		   and the box with the play icon from being taken down. */
 		g_InfoViewer->showMovieTitle(playstate, mi->epgId >>16, channelName, mi->epgTitle, mi->epgInfo1,
-			duration, position, repeat_mode, init_vzap_it ? 0 /*IV_MODE_DEFAULT*/ : 1 /*IV_MODE_VIRTUAL_ZAP*/);
+			duration, position, repeat_mode, init_vzap_it || audio_view ? 0 /*IV_MODE_DEFAULT*/ : 1 /*IV_MODE_VIRTUAL_ZAP*/);
 		g_InfoViewer->stay_up = false;
 		return;
 	}
@@ -4268,7 +4456,10 @@ bool CMoviePlayerGui::GetAudioPts(uint64_t &pts)
 {
 	pts = 0;
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
-	mutex.lock();
+	/* Whoever opens or closes a stream holds the mutex as long as that
+	   takes; the caller paints for a box that waits for a key. */
+	if (mutex.trylock() != 0)
+		return false;
 	if (playback)
 		playback->GetPts(pts);
 	mutex.unlock();
@@ -4277,12 +4468,21 @@ bool CMoviePlayerGui::GetAudioPts(uint64_t &pts)
 }
 
 /* The infobar while sound alone plays: up all the time, painted again when
-   what it shows changed (the progress, the minute, play or pause) or when
-   something else took it down or painted over it (av_repaint). */
+   what it shows changed (the progress, the minute of the title or of the
+   clock, play or pause) or when something else took it down or painted over
+   it (av_repaint). A title picked by left/right stays on it as long as an
+   infobar would and is dropped by any other key. */
 void CMoviePlayerGui::keepInfoViewer()
 {
+	if (av_vzap_end) {
+		if (!av_repaint && g_InfoViewer->showsFile() && time_monotonic_ms() < av_vzap_end)
+			return;
+		av_vzap_end = 0;
+		av_repaint = true;
+	}
 	int minute = position / 60000;
-	if (!av_repaint && g_InfoViewer->is_visible && av_minute == minute && av_playstate == playstate) {
+	time_t clock_minute = time(NULL) / 60;
+	if (!av_repaint && g_InfoViewer->showsFile() && av_minute == minute && av_clock == clock_minute && av_playstate == playstate) {
 		// only the progress: the bar alone, a whole repaint flickers
 		if (av_prozent != file_prozent) {
 			av_prozent = file_prozent;
@@ -4293,8 +4493,22 @@ void CMoviePlayerGui::keepInfoViewer()
 	av_repaint = false;
 	av_prozent = file_prozent;
 	av_minute = minute;
+	av_clock = clock_minute;
 	av_playstate = playstate;
 	callInfoViewer();
+}
+
+/* Takes the standing infobar down before a window opens or the screensaver
+   starts: its timers run on in their loops too and would paint the bar over
+   them. The play loop puts it up again. killTitle() brings back the clock and
+   the playing time, which the bar hides; they stay away as well. */
+void CMoviePlayerGui::dropInfoViewer()
+{
+	if (!audio_view)
+		return;
+	av_vzap_end = 0;
+	g_InfoViewer->killTitle();
+	CInfoClock::getInstance()->disableInfoClock();
 }
 
 /* The second the loop waits for a key, the bars painted every 40 ms
@@ -4303,8 +4517,11 @@ void CMoviePlayerGui::waitAudioView(neutrino_msg_t *msg, neutrino_msg_data_t *da
 {
 	int64_t end = time_monotonic_ms() + 1000;
 	CAudioView *view = CAudioView::getInstance();
+	// the screensaver has the OSD to itself, transparent or not
+	const bool saver = CScreenSaver::getInstance()->isActive();
 	// the picture back where something left the OSD transparent
-	view->fill();
+	if (!saver)
+		view->fill();
 	while (true) {
 		int64_t left = end - time_monotonic_ms();
 		if (left <= 0) {
@@ -4322,7 +4539,7 @@ void CMoviePlayerGui::waitAudioView(neutrino_msg_t *msg, neutrino_msg_data_t *da
 		uint64_t pts = 0;
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 		mutex.lock();
-		if (playback && playstate == CMoviePlayerGui::PLAY)
+		if (playback && playstate == CMoviePlayerGui::PLAY && !saver)
 			playback->GetPts(pts);
 		mutex.unlock();
 #endif

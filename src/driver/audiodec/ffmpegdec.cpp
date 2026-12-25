@@ -240,6 +240,7 @@ void CFfmpegDec::DeInit(void)
 		avc = NULL;
 	}
 	in = NULL;
+	meta_data_valid = false;
 }
 #if LIBAVCODEC_VERSION_INT > AV_VERSION_INT(58, 133, 100)
 static void get_packet_defaults(AVPacket *pkt)
@@ -252,7 +253,7 @@ static void get_packet_defaults(AVPacket *pkt)
 }
 #endif
 
-CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state, CAudioMetaData* _meta_data, time_t* time_played, unsigned int* secondsToSkip)
+CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, SharedState* state, CAudioMetaData* _meta_data, time_t* time_played, unsigned int* secondsToSkip)
 {
 	in = _in;
 	RetCode Status=OK;
@@ -315,7 +316,11 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 	get_packet_defaults(&rpacket);
 #endif
 #if LIBSWRESAMPLE_VERSION_INT < AV_VERSION_INT(4, 5, 100)
-	c->channel_layout = c->channel_layout ? c->channel_layout : AV_CH_LAYOUT_STEREO;
+	// a WAV file tells the number of its channels, but not always their layout
+	if (!c->channel_layout)
+		c->channel_layout = av_get_default_channel_layout(c->channels);
+	if (!c->channel_layout)
+		c->channel_layout = AV_CH_LAYOUT_STEREO;
 
 	av_opt_set_int(swr, "in_channel_layout",	c->channel_layout,	0);
 	//av_opt_set_int(swr, "out_channel_layout",	c->channel_layout,	0);
@@ -336,6 +341,9 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 	av_opt_set_sample_fmt(swr, "out_sample_fmt",   	AV_SAMPLE_FMT_S16,      0);
 
 	if (( swr_init(swr)) < 0) {
+		swr_free(&swr);
+		audioDecoder->StopClip();
+		DeInit();
 		Status=DATA_ERR;
 		return Status;
 	}
@@ -345,24 +353,29 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 	int outsamples_max = 0;
 
 	int64_t pts = 0, start_pts = 0, next_skip_pts = 0;
+	bool started = false;
 	uint64_t skip = 0;
 	int seek_flags = 0;
 
 	do
 	{
+		while(*state==PAUSE && !is_stream)
+			usleep(10000);
+
 		int actSecsToSkip = *secondsToSkip;
-		if (!is_stream && (actSecsToSkip || *state==FF || *state==REV) && avc->streams[best_stream]->time_base.num) {
-			if (!next_skip_pts || pts >= next_skip_pts) {
-				skip = avc->streams[best_stream]->time_base.den / avc->streams[best_stream]->time_base.num;
-				if (actSecsToSkip)
-					skip *= actSecsToSkip;
+		if (!is_stream && (*state==FF || *state==REV) && avc->streams[best_stream]->time_base.num) {
+			// between two steps a scan plays for a quarter of a second, a jump does not wait for that
+			if (actSecsToSkip || !next_skip_pts || pts >= next_skip_pts) {
+				skip = av_rescale(actSecsToSkip ? actSecsToSkip : 1,
+					avc->streams[best_stream]->time_base.den, avc->streams[best_stream]->time_base.num);
 				if (*state == REV) {
 					next_skip_pts = pts - skip;
-					pts = next_skip_pts - skip/4;
+					// that quarter leads up to where the next step begins
+					pts = actSecsToSkip ? next_skip_pts : next_skip_pts - skip/4;
 					seek_flags = AVSEEK_FLAG_BACKWARD;
 					if (pts < start_pts) {
 						pts = start_pts;
-						*state = PAUSE; 
+						*state = PLAY;
 					}
 				} else {
 					pts += skip;
@@ -378,12 +391,10 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 				if (actSecsToSkip != 0) {
 					*state=PLAY;
 					*secondsToSkip = 0;
+					next_skip_pts = 0;
 				}
 			}
 		}
-
-		while(*state==PAUSE && !is_stream)
-			usleep(10000);
 
 		if (av_read_frame(avc, &rpacket)) {
 			Status=DATA_ERR;
@@ -468,8 +479,10 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 #else
 				pts = frame->best_effort_timestamp;
 #endif
-				if (!start_pts)
+				if (!started) {
 					start_pts = pts;
+					started = true;
+				}
 			}
 		}
 		if (time_played && avc->streams[best_stream]->time_base.den)
@@ -478,7 +491,6 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 	} while (*state!=STOP_REQ && Status==OK);
 
 	audioDecoder->StopClip();
-	meta_data_valid = false;
 
 	swr_free(&swr);
 	av_free(outbuf);
@@ -486,6 +498,7 @@ CBaseDec::RetCode CFfmpegDec::Decoder(FILE *_in, int /*OutputFd*/, State* state,
 	av_frame_free(&frame);
 
 	DeInit();
+	std::lock_guard<std::mutex> guard(_meta_data->lock);
 	if (_meta_data->cover_temporary && !_meta_data->cover.empty()) {
 		_meta_data->cover_temporary = false;
 		unlink(_meta_data->cover.c_str());
@@ -552,13 +565,13 @@ bool CFfmpegDec::SetMetaData(FILE *_in, CAudioMetaData* m, bool save_cover)
 		if (!codec)
 			codec = avcodec_find_decoder(avc->streams[best_stream]->codec->codec_id);
 		samplerate = avc->streams[best_stream]->codec->sample_rate;
-		mChannels = av_get_channel_layout_nb_channels(avc->streams[best_stream]->codec->channel_layout);
+		mChannels = avc->streams[best_stream]->codec->channels;
 #else
 		if (!codec)
 			codec = avcodec_find_decoder(avc->streams[best_stream]->codecpar->codec_id);
 		samplerate = avc->streams[best_stream]->codecpar->sample_rate;
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(59, 24, 100)
-		mChannels = av_get_channel_layout_nb_channels(avc->streams[best_stream]->codecpar->channel_layout);
+		mChannels = avc->streams[best_stream]->codecpar->channels;
 #else
 		mChannels = avc->streams[best_stream]->codecpar->ch_layout.nb_channels;
 #endif
@@ -598,17 +611,21 @@ bool CFfmpegDec::SetMetaData(FILE *_in, CAudioMetaData* m, bool save_cover)
 					AVPacket *pkt = &avc->streams[i]->attached_pic;
 					fwrite(pkt->data, pkt->size, 1, f);
 					fclose(f);
+					std::lock_guard<std::mutex> guard(m->lock);
 					m->cover = cover;
 					m->cover_temporary = true;
 				}
 			}
 		}
+		// a FLAC stream tells no rate, the file has one on average
+		if (!bitrate && avc->bit_rate > 0)
+			bitrate = avc->bit_rate;
 		if(!total_time && m->filesize && bitrate)
 			total_time = 8 * m->filesize / bitrate;
 
 		meta_data_valid = true;
-		m->changed = true;
 	}
+	std::lock_guard<std::mutex> guard(m->lock);
 	if (!is_stream) {
 		m->title = title;
 		m->artist = artist;
@@ -621,6 +638,7 @@ bool CFfmpegDec::SetMetaData(FILE *_in, CAudioMetaData* m, bool save_cover)
 	// make sure bitrate is set to prevent refresh metadata from gui, its a flag
 	m->bitrate = bitrate ? bitrate : 1; 
 	m->samplerate = samplerate;
+	m->changed = true;
 
 	return true;
 }

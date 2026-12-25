@@ -64,9 +64,14 @@ CMsgBox::CMsgBox(	const char* Text,
 								Icon,
 								Picon,
 								0,
-								Text_mode)
+								Text_mode,
+								W_FRAME,
+								color_frame,
+								color_body,
+								color_shadow,
+								frame_width)
 {
-	init(Height, ShowButtons, Default_result, color_frame, color_body, color_shadow, frame_width);
+	init(Height, ShowButtons, Default_result);
 }
 
 CMsgBox::CMsgBox(	const char* Text,
@@ -87,27 +92,24 @@ CMsgBox::CMsgBox(	const char* Text,
 								Icon,
 								Picon,
 								0,
-								Text_mode)
+								Text_mode,
+								W_FRAME,
+								color_frame,
+								color_body,
+								color_shadow,
+								frame_width)
 {
-	init(Height, ShowButtons, Default_result, color_frame, color_body, color_shadow, frame_width);
+	init(Height, ShowButtons, Default_result);
 }
 
 void CMsgBox::init(	const int& Height,
 			const int& ShowButtons,
-			const msg_result_t& Default_result,
-			const fb_pixel_t& color_frame,
-			const fb_pixel_t& color_body,
-			const fb_pixel_t& color_shadow,
-			const int& frame_width)
+			const msg_result_t& Default_result)
 {
 	cc_item_type.name = "msgbox";
 
 	initTimeOut();
-
-	col_frame	= color_frame;
-	col_body_std	= color_body;
-	col_shadow	= color_shadow;
-	fr_thickness	= g_settings.theme.message_frame_enable || col_frame != HINTBOX_DEFAULT_FRAME_COLOR ? frame_width : 0;
+	close_on_standby = false;
 
 	//enable footer and add its height
 	showFooter(true);
@@ -232,7 +234,8 @@ void CMsgBox::initButtons()
 		v_buttons.push_back(btn);
 	}
 
-	ccw_footer->setButtonLabels(v_buttons, 0, 125);
+	// the button font grows with the OSD resolution, so the width has to as well
+	ccw_footer->setButtonLabels(v_buttons, 0, frameBuffer->scale2Res(125));
 
 	//show buttons with background and shadow
 	ccw_footer->enableButtonBg(btn_enable_bg);
@@ -340,10 +343,16 @@ int CMsgBox::exec()
 		   and kept it from ever timing out. */
 		else if (msg == NeutrinoMessages::EVT_TIMER)
 		{
+			const bool awake = CNeutrinoApp::getInstance()->getMode() != NeutrinoModes::mode_standby;
 			if (CNeutrinoApp::getInstance()->handleMsg(msg, data) & messages_return::cancel_all)
 			{
 				result = getBackResult();
 				res  = menu_return::RETURN_EXIT_ALL;
+				loop = false;
+			}
+			else if (close_on_standby && awake && CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_standby)
+			{
+				result = getBackResult();
 				loop = false;
 			}
 		}
@@ -362,6 +371,7 @@ int CMsgBox::exec()
 			uint64_t t_app = time_monotonic_us();
 			clearTimeOutBar();
 
+			const bool awake = CNeutrinoApp::getInstance()->getMode() != NeutrinoModes::mode_standby;
 			int handled = CNeutrinoApp::getInstance()->handleMsg(msg, data);
 
 			if (handled & messages_return::cancel_all)
@@ -369,6 +379,15 @@ int CMsgBox::exec()
 				dprintf(DEBUG_INFO, "\033[32m[CMsgBox]   [%s - %d]  messages_return::cancel_all\033[0m\n", __func__, __LINE__);
 				result = getBackResult();
 				res  = menu_return::RETURN_EXIT_ALL;
+				loop = false;
+			}
+			/* A standby that began with this message has cleared the screen
+			   and frozen it. A box that is to end with it ends here: drawn
+			   anew, its bar and its button icons stayed on that screen, and
+			   nobody is there to answer it. */
+			else if (close_on_standby && awake && CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_standby)
+			{
+				result = getBackResult();
 				loop = false;
 			}
 			else

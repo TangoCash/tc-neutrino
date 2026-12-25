@@ -46,6 +46,7 @@
 #include <errno.h>
 #include <string>
 #include <linux/soundcard.h>
+#include <sys/stat.h>
 #include <assert.h>
 #include <cmath>
 
@@ -369,7 +370,7 @@ void CMP3Dec::CreateInfo(CAudioMetaData* m, int FrameNumber)
 #define OUTPUT_BUFFER_SIZE      8192
 #define SPECTRUM_CNT 4
 CBaseDec::RetCode CMP3Dec::Decoder(FILE *InputFp, const int /*OutputFd*/,
-								   State* const state,
+								   SharedState* const state,
 								   CAudioMetaData* meta_data,
 								   time_t* const time_played,
 								   unsigned int* const secondsToSkip)
@@ -525,10 +526,12 @@ q		 * next mad_frame_decode() invocation. (See the comments marked
 		 * this case one can call again mad_frame_decode() in order to
 		 * skip the faulty part and re-sync to the next frame.
 		 */
-		// decode 'FRAMES_TO_PLAY' frames each 'FRAMES_TO_SKIP' frames in ff/rev mode
+		// decode 'FRAMES_TO_PLAY' frames each 'FRAMES_TO_SKIP' frames in ff/rev mode,
+		// a jump does not wait for them but needs a first frame to tell the size of one
 		if( (*state!=FF &&
 			  *state!=REV) ||
-		    FrameCount % actFramesToSkip < FRAMES_TO_PLAY )
+		    (FrameCount % actFramesToSkip < FRAMES_TO_PLAY &&
+		     (secondsToJump == 0 || FrameCount == 0)) )
 			ret=mad_frame_decode(&Frame,&Stream);
 		else if(*state==FF) // in FF mode just decode the header, this sets bufferptr to next frame and also gives stats about the frame for totals
 			if (secondsToJump != 0 && !jumpDone)
@@ -547,14 +550,7 @@ q		 * next mad_frame_decode() invocation. (See the comments marked
 					// Calculate timer
 					mad_timer_t m;
 					mad_timer_set(&m, 0, 32 * MAD_NSBSAMPLES(&Frame.header) *(actFramesToSkip + FRAMES_TO_PLAY), Frame.header.samplerate);
-					Timer.seconds += m.seconds;
-					if((Timer.fraction + m.fraction)*MAD_TIMER_RESOLUTION>=1)
-					{
-						Timer.seconds++;
-						Timer.fraction-= m.fraction;
-					}
-					else
-						Timer.fraction+= m.fraction;
+					mad_timer_add(&Timer, m);
 					// in case we calculated wrong...
 					if(Timer.seconds < 0)
 					{
@@ -669,6 +665,7 @@ q		 * next mad_frame_decode() invocation. (See the comments marked
 			{
 				meta_data = new CAudioMetaData;
 			}
+			std::lock_guard<std::mutex> guard(meta_data->lock);
 			meta_data->samplerate = Frame.header.samplerate;
 			meta_data->bitrate = Frame.header.bitrate;
 			meta_data->mode = Frame.header.mode;
@@ -679,6 +676,7 @@ q		 * next mad_frame_decode() invocation. (See the comments marked
 		{
 			if ( meta_data->bitrate != Frame.header.bitrate )
 			{
+				std::lock_guard<std::mutex> guard(meta_data->lock);
 				/* bitrate of actual frame */
 				meta_data->vbr = true;
 				meta_data->bitrate = Frame.header.bitrate;
@@ -1333,6 +1331,14 @@ static int cover_count = 0;
 
 bool CMP3Dec::SaveCover(FILE * in, CAudioMetaData * const m)
 {
+	/* Looked for in a regular file only. On the socket of a stream libid3tag
+	   fails, and to clean up it closes the descriptor for a moment. The thread
+	   that fills the cache of the stream may be reading from it just then, and
+	   takes the error for the end of the stream. */
+	struct stat st;
+	if (fstat(fileno(in), &st) != 0 || !S_ISREG(st.st_mode))
+		return false;
+
 	struct id3_frame const *frame;
 
 	/* text information */
@@ -1378,6 +1384,7 @@ bool CMP3Dec::SaveCover(FILE * in, CAudioMetaData * const m)
 								{
 									fwrite (data , 1 , size , pFile );
 									fclose (pFile);
+									std::lock_guard<std::mutex> guard(m->lock);
 									m->cover = cover.str().c_str();
 									m->changed = true;
 								}

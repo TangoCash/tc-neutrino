@@ -788,10 +788,10 @@ void cGLCD::updateFonts()
 
 /* A pixel of a picture counts by its alpha, not by its value as a whole: a PNG
    may keep a colour in pixels it marks fully transparent, and graphlcd's
-   cColor::AlignAlpha() would make every such pixel but transparent white
-   opaque. Pictures without an alpha channel get full alpha from the picture
-   viewer, apart from black under the default frame buffer mode, which was zero
-   as a whole before as well. */
+   cColor::AlignAlpha() would make every such pixel but transparent white and
+   zero opaque. Pictures in which nothing is transparent get full alpha from the
+   picture viewer, apart from black under the default frame buffer mode, which
+   was zero as a whole before as well. */
 static inline bool pixelShows(uint32_t pix)
 {
 	return (pix & 0xFF000000) != 0;
@@ -1323,11 +1323,12 @@ void cGLCD::Run(void)
 
 				if (Epg.empty() && (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webtv || CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webradio))
 				{
-					g_InfoViewer->init_livestreamInfo();
-					if (g_InfoViewer->get_livestreamInfo1() == "RESOLUTION=1x1") // comes from best_bitrate_m3u8.lua
-						Epg = g_InfoViewer->get_livestreamInfo2();
+					std::string stream1, stream2;
+					g_InfoViewer->getLivestreamInfo(stream1, stream2);
+					if (stream1 == "RESOLUTION=1x1") // comes from best_bitrate_m3u8.lua
+						Epg = stream2;
 					else
-						Epg = g_InfoViewer->get_livestreamInfo1() + " " + g_InfoViewer->get_livestreamInfo2();
+						Epg = stream1 + " " + stream2;
 					EpgWidth = font_epg.Width(Epg);
 #if 0 // FIXME: scroll problem, high load
 					doScrollEpg = EpgWidth > bitmap->Width();
@@ -1742,7 +1743,10 @@ bool cGLCD::showImage(fb_pixel_t *s, uint32_t sw, uint32_t sh, uint32_t dx, uint
 			for (u_int x = 0; x < dw; x++)
 			{
 				uint32_t pix = *(s + (y * bb_h / dh + bb_y) * sw + x * bb_w / dw + bb_x);
-				if (!transp || pixelShows(pix))
+				// zero leaves what is there, a color without alpha can come out opaque
+				if (!pixelShows(pix))
+					pix = 0;
+				if (!transp || pix)
 					cglcd->bitmap->DrawPixel(x + dx, y + dy, pix);
 			}
 		}
@@ -2006,8 +2010,8 @@ void cGLCD::UpdateBrightness()
 
 void cGLCD::SetBrightness(unsigned int b)
 {
-	if (cglcd)
-		cglcd->SetBrightness(b);
+	if (cglcd && cglcd->lcd)
+		cglcd->lcd->SetBrightness(b);
 }
 
 void cGLCD::TogglePower()

@@ -157,28 +157,32 @@ CCInputDialogBase::CCInputDialogBase(const int &w,
 		  NULL,
 		  CC_SHADOW_ON,
 		  COL_FRAME_PLUS_0,
-		  COL_MENUCONTENT_PLUS_1,
-		  COL_SHADOW_PLUS_0,
-		  HINTBOX_DEFAULT_FRAME_WIDTH)
+		  COL_MENUCONTENT_PLUS_0,
+		  COL_SHADOW_PLUS_0)
 {
 	cc_item_type.id = CC_ITEMTYPE_FRM_INPUT_DIALOG;
 	idb_title_locale = NONEXISTANT_LOCALE;
-	idb_prepared = false;
-	corner_rad = RADIUS_LARGE;
+	idb_save_locale = LOCALE_STRINGINPUT_SAVE;
 }
 
 void CCInputDialogBase::prepareWindow()
 {
-	if (idb_prepared)
-		return;
-	idb_prepared = true;
+	/* The theme can change after a dialog was built, and again while it is
+	 * kept. Header and footer read the gradient of the theme only when
+	 * they are created, so every open creates them anew: hiding one
+	 * deletes it. */
+	showHeader(false);
+	showFooter(false);
 
+	corner_rad = RADIUS_LARGE;
+	setColorAll(COL_FRAME_PLUS_0, COL_MENUCONTENT_PLUS_0, COL_SHADOW_PLUS_0);
 	setWindowHeaderColor(COL_MENUHEAD_PLUS_0);
 	setWindowHeaderTextColor(COL_MENUHEAD_TEXT);
 	setWindowFooterColor(COL_MENUFOOT_PLUS_0);
 	setWindowHeaderButtons(CComponentsHeader::CC_BTN_EXIT);
 	enableShadow();
-	Refresh();
+	showHeader();
+	showFooter();
 	applyDialogStyle();
 }
 
@@ -262,23 +266,28 @@ CCTextInputDialog::CCTextInputDialog(const std::string &title,
 	cid_allow_empty = true;
 	cid_saved = false;
 	cid_max_chars = 0;
+	cid_field_chars = 0;
 	cid_filter_mode = CCInputBuffer::FILTER_FREE;
-	cid_field_col_text = getInputFieldTextColor();
-	cid_field_col_frame = getInputFieldFrameColor();
-	cid_field_col_body = getInputFieldBodyColor();
-	cid_field_col_body_focus = getInputFieldBodyFocusColor();
-	cid_field_col_placeholder = getInputFieldPlaceholderColor();
+	resetFieldColors();
 	cid_built = false;
 }
 
-void CCTextInputDialog::ensureBuilt()
+void CCTextInputDialog::prepareDialog()
 {
-	if (cid_built)
-		return;
-	cid_built = true;
-
 	prepareWindow();
-	initDialogItems();
+	resetFieldColors();
+
+	if (!cid_built)
+	{
+		cid_built = true;
+		initDialogItems();
+	}
+	if (cid_keyboard)
+	{
+		cid_keyboard->setColorBody(COL_MENUCONTENT_PLUS_0);
+		cid_keyboard->setKeyColors(cid_field_col_body, cid_field_col_text);
+	}
+
 	initFooterButtons(cid_keyboard ? cid_keyboard->getLayoutName() : std::string());
 	layoutDialogItems();
 }
@@ -297,7 +306,7 @@ CCTextInputDialog::CCTextInputDialog(const neutrino_locale_t title,
 
 void CCInputDialogBase::applyDialogStyle()
 {
-	col_body_std = COL_MENUCONTENT_PLUS_1;
+	col_body_std = COL_MENUCONTENT_PLUS_0;
 	ccw_col_footer = COL_MENUFOOT_PLUS_0;
 
 	if (getHeaderObject())
@@ -305,7 +314,7 @@ void CCInputDialogBase::applyDialogStyle()
 
 	if (getBodyObject())
 	{
-		getBodyObject()->setColorBody(COL_MENUCONTENT_PLUS_1);
+		getBodyObject()->setColorBody(COL_MENUCONTENT_PLUS_0);
 		getBodyObject()->doPaintBg(true);
 	}
 
@@ -328,20 +337,21 @@ void CCTextInputDialog::applyFieldStyle()
 		cid_field_col_body,
 		cid_field_col_body_focus);
 	cid_field->setPlaceholderColor(cid_field_col_placeholder);
+	cid_field->setCorner(RADIUS_SMALL, CORNER_ALL);
 }
 
 void CCTextInputDialog::initDialogItems()
 {
 	const int pad = getInputDialogPad();
-	const int field_inset = getInputFieldInset();
 	const int body_w = getBodyObject()->getWidth() - 2 * pad;
 	Font *hint_font = g_Font[SNeutrinoSettings::FONT_TYPE_MENU_INFO];
 	Font *input_font = getInputDialogFieldFont(body_w,
 			getFieldFontReference());
 	const int hint_h = CCInputDialogBase::getDialogHintHeight(hint_font);
 	const int field_h = getInputFieldHeight(input_font);
-	const int field_x = pad + field_inset;
-	const int field_w = std::max(0, body_w - 2 * field_inset);
+	int field_x = 0;
+	int field_w = 0;
+	getFieldGeometry(body_w, input_font, field_x, field_w);
 
 	cid_hint = new CComponentsText(pad,
 		pad,
@@ -420,7 +430,6 @@ void CCTextInputDialog::layoutDialogItems()
 	const std::string visible_hint = getVisibleHintText();
 	const bool has_hint = !visible_hint.empty();
 	const int pad = getInputDialogPad();
-	const int field_inset = getInputFieldInset();
 	const int gap = std::max(OFFSET_INNER_SMALL,
 			CFrameBuffer::getInstance()->scale2Res(12));
 	const int header_h = getHeaderObject() ? getHeaderObject()->getHeight() : 0;
@@ -429,8 +438,9 @@ void CCTextInputDialog::layoutDialogItems()
 	Font *hint_font = g_Font[SNeutrinoSettings::FONT_TYPE_MENU_INFO];
 	Font *input_font = getInputDialogFieldFont(body_w,
 			getFieldFontReference());
-	const int field_x = pad + field_inset;
-	const int field_w = std::max(0, body_w - 2 * field_inset);
+	int field_x = 0;
+	int field_w = 0;
+	getFieldGeometry(body_w, input_font, field_x, field_w);
 	const int hint_h = !has_hint ? 0 :
 		CCInputDialogBase::getDialogHintHeight(hint_font,
 			1 + (int) std::count(visible_hint.begin(), visible_hint.end(), '\n'));
@@ -468,10 +478,13 @@ void CCTextInputDialog::layoutDialogItems()
 	/* A hint that comes or goes moves the field even where the height
 	 * stays at its minimum, and a field moved inside a painted window
 	 * leaves its blinking caret behind: the window body is not painted
-	 * again over it. So that counts as a change of geometry too. */
-	const bool field_moves = isPainted() && cid_field->getYPos() != field_y;
+	 * again over it. A field that setFieldChars() makes narrower leaves
+	 * the end of its old frame behind the same way. So a field that
+	 * moves or changes its width counts as a change of geometry too. */
+	const bool field_changes = isPainted() &&
+		(cid_field->getYPos() != field_y || cid_field->getWidth() != field_w);
 	bool geometry_changed = false;
-	if (height != target_h || field_moves)
+	if (height != target_h || field_changes)
 	{
 		/* A painted window must give its pixels back before it moves:
 		 * paintForm() skips paintInit() while is_painted stands, so
@@ -532,7 +545,7 @@ void CCInputDialogBase::initFooterButtons(const std::string &layout_name)
 	std::vector<button_label_cc> buttons(layout_name.empty() ? 4 : 6);
 
 	buttons[0].button = NEUTRINO_ICON_BUTTON_RED;
-	buttons[0].locale = LOCALE_STRINGINPUT_SAVE;
+	buttons[0].locale = idb_save_locale;
 	buttons[0].btn_result = RES_SAVE;
 	buttons[0].directKeys.push_back(CRCInput::RC_red);
 	buttons[0].directKeys.push_back(CRCInput::RC_ok);
@@ -927,6 +940,8 @@ void CCTextInputDialog::setFieldColors(fb_pixel_t text, fb_pixel_t body, fb_pixe
 
 void CCTextInputDialog::resetFieldColors()
 {
+	cid_field_col_frame = getInputFieldFrameColor();
+	cid_field_col_placeholder = getInputFieldPlaceholderColor();
 	setFieldColors(getInputFieldTextColor(),
 		getInputFieldBodyColor(),
 		getInputFieldBodyFocusColor());
@@ -938,6 +953,58 @@ void CCTextInputDialog::setExtraFooterButtons(const std::vector<button_label_cc>
 	/* Before the first open the footer is built with them anyway */
 	if (cid_built)
 		initFooterButtons(cid_keyboard ? cid_keyboard->getLayoutName() : std::string());
+}
+
+void CCTextInputDialog::setSaveButtonText(const neutrino_locale_t text)
+{
+	idb_save_locale = text;
+	if (!cid_built)
+		return;
+
+	/* As for a new keyboard layout: the rebuilt chain alone would leave
+	 * the old caption on a painted footer, so that one is killed in its
+	 * own colour first and painted again afterwards. */
+	const bool painted = getFooterObject() && getFooterObject()->isPainted();
+	if (painted)
+		getFooterObject()->kill(COL_MENUFOOT_PLUS_0, true);
+	initFooterButtons(cid_keyboard ? cid_keyboard->getLayoutName() : std::string());
+	if (painted && getFooterObject())
+		getFooterObject()->paint(false);
+}
+
+void CCTextInputDialog::setFieldChars(size_t chars)
+{
+	cid_field_chars = chars;
+	if (cid_field)
+		layoutDialogItems();
+}
+
+void CCTextInputDialog::getFieldGeometry(const int body_w, Font *font, int &field_x, int &field_w) const
+{
+	const int inset = getInputFieldInset();
+
+	field_x = getInputDialogPad() + inset;
+	field_w = std::max(0, body_w - 2 * inset);
+
+	/* No narrowing for a count above the width in pixels: at a pixel or
+	 * more per character it needs more than the full field anyway, and
+	 * returning here keeps the cast and the product below in range. Nor
+	 * for a placeholder: it is text of its own, and its last glyph may
+	 * paint past the advances getRenderWidth() adds up, where the width
+	 * of the field clips it. */
+	if (!cid_field_chars || cid_field_chars > (size_t) field_w ||
+		!cid_placeholder.empty() || cid_keyboard || !font)
+		return;
+
+	/* Room for the widest digit or the star of a hidden entry and the
+	 * caret behind the last one; then for the padding and the frame,
+	 * which is twice as thick while the field has the focus or shows an
+	 * error. */
+	const int glyph_w = std::max(font->getMaxDigitWidth(), font->getRenderWidth("*"));
+	const int content_w = (int) cid_field_chars * glyph_w + getInputDialogCaretWidth(font);
+	const int need = content_w + 2 * (getInputFieldPaddingX() + 2 * FRAME_WIDTH_MIN);
+
+	field_w = std::min(field_w, need);
 }
 
 int CCTextInputDialog::getTimeoutSec() const
@@ -996,7 +1063,7 @@ int CCTextInputDialog::exec(CMenuTarget *parent, const std::string & /*actionKey
 	if (parent)
 		parent->hide();
 
-	ensureBuilt();
+	prepareDialog();
 	onBeforeExec();
 
 	const std::string original_value = cid_value ? *cid_value : "";

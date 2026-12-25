@@ -791,7 +791,6 @@ int CChannelList::show()
 				{
 					if (CRecordManager::getInstance()->AskToStop((*chanlist)[selected]->getChannelID()))
 					{
-						CRecordManager::getInstance()->Stop((*chanlist)[selected]->getChannelID());
 						calcSize();
 						paintBody();
 					}
@@ -1478,6 +1477,15 @@ int CChannelList::showLiveBouquet(int key)
 	return res;
 }
 
+/* Shows the event list after the infobar. Taking the infobar down turns the
+   clock on. Left running, it paints itself over the header of the list. */
+static void showEventList(CZapitChannel *channel)
+{
+	CInfoClock::getInstance()->enableInfoClock(false);
+	g_EventList->exec(channel->getChannelID(), channel->getName());
+	CInfoClock::getInstance()->enableInfoClock(true);
+}
+
 /* Called only from "all" channel list */
 int CChannelList::numericZap(int key)
 {
@@ -1612,7 +1620,7 @@ int CChannelList::numericZap(int key)
 		g_InfoViewer->showTitle(getActiveChannel(), true);
 		g_InfoViewer->killTitle();
 		if (chan && showEPG)
-			g_EventList->exec(chan->getChannelID(), chan->getName());
+			showEventList(chan);
 	}
 	g_InfoViewer->resetSwitchMode();
 	return res;
@@ -1742,7 +1750,7 @@ void CChannelList::virtual_zap_mode(bool up)
 		bouquetList->activateBouquet(old_bactive, false);
 
 		if (showEPG && channel)
-			g_EventList->exec(channel->getChannelID(), channel->getName());
+			showEventList(channel);
 	}
 }
 
@@ -1869,8 +1877,9 @@ void CChannelList::paintDetails(int index)
 			CServiceManager::getInstance()->GetTransponder((*chanlist)[index]->getTransponderId(), t);
 
 			desc = t.description();
-			if((*chanlist)[index]->pname)
-				desc = desc + " (" + std::string((*chanlist)[index]->pname) + ")";
+			const std::string provider = CServiceManager::getInstance()->GetProviderName((*chanlist)[index]);
+			if (!provider.empty())
+				desc = desc + " (" + provider + ")";
 			else
 				desc = desc + " (" + CServiceManager::getInstance()->GetSatelliteName((*chanlist)[index]->getSatellitePosition()) + ")";
 		}

@@ -103,8 +103,11 @@
 #endif
 
 #include "netfile.h"
+#include <algorithm>
 #include <global.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <mutex>
 #include <poll.h>
 #include <sys/types.h>
 #include <driver/audioplay.h>
@@ -176,12 +179,12 @@ magic_t known_magic[] =
 #define known_magic_count 2
 #endif
 
-#define is_redirect(a) ((a == 301) || (a == 302))
+#define is_redirect(a) ((a == 301) || (a == 302) || (a == 303) || (a == 307) || (a == 308))
 
 static int	meta_interval; /*chunked mode */
 static bool	chunked; /*chunked mode */
 char err_txt[32818];			/* human readable error message */
-char redirect_url[2048];		/* new url if we've been redirected (HTTP 301/302) */
+char redirect_url[2048];		/* new url if we've been redirected (see is_redirect()) */
 static int debug = 0;			/* print debugging output or not */
 static char logfile[256];		/* redirect errors from stderr */
 static int retry_num = 2 /*10*/;		/* number of retries for failed connections */
@@ -193,6 +196,10 @@ static int cache_size = 196608;	/* default cache size; can be overridden at */
 STATIC STREAM_CACHE cache[CACHEENTMAX];
 STATIC STREAM_TYPE stream_type[CACHEENTMAX];
 
+/* held while a fill thread takes in what a station says, and by f_status() */
+static std::mutex status_lock;
+
+static bool waitReady(struct pollfd *pfd, int timeout_ms);
 static int  ConnectToServer(char *hostname, int port);
 static int  parse_response(URL *url, void *, CSTATE*);
 static int  request_file(URL *url);
@@ -264,12 +271,38 @@ void getOpts()
 /***************************************/
 /* networking functions                */
 
+/* wait until there is something to do on a connection, for timeout_ms or, if */
+/* that is negative, for as long as it takes. A stop of the player ends the   */
+/* wait, because whoever stops it waits for the thread that is in here        */
+
+bool waitReady(struct pollfd *pfd, int timeout_ms)
+{
+	const int step = 100;
+
+	while(CAudioPlayer::getInstance()->getState() != CBaseDec::STOP_REQ)
+	{
+		pfd->revents = 0;
+		int ret = poll(pfd, 1, step);
+		if(ret > 0)
+			return true;
+		if(ret < 0 && errno != EINTR)
+			return false;
+		if(timeout_ms >= 0 && (timeout_ms -= step) <= 0)
+			return false;
+	}
+	return false;
+}
+
 int ConnectToServer(char *hostname, int port)
 {
 	struct hostent *host;
 	struct sockaddr_in sock;
 	int fd, addr;
 	struct pollfd pfd;
+
+	/* a stop of the player cannot end the lookup, so look for one before it */
+	if(CAudioPlayer::getInstance()->getState() == CBaseDec::STOP_REQ)
+		return -1;
 
 	dprintf(stderr, "looking up hostname: %s\n", hostname);
 
@@ -319,10 +352,8 @@ int ConnectToServer(char *hostname, int port)
 	pfd.fd = fd;
 	//pfd.events = POLLIN | POLLPRI;
 	pfd.events = POLLOUT | POLLERR | POLLHUP;
-	pfd.revents = 0;
 
-	int ret = poll(&pfd, 1, 5000);
-	if(ret != 1) {
+	if(!waitReady(&pfd, 5000)) {
 		STRCPY(err_txt, strerror(errno));
 		dprintf(stderr, "error connecting to %s: %s\n", hostname, err_txt);
 		close(fd);
@@ -375,7 +406,7 @@ int request_file(URL *url)
 		/* send a HTTP/1.1 request */
 		case HTTP11:	{
 				int meta_int;
-				CSTATE tmp;
+				CSTATE tmp = {};
 
 				snprintf(str, sizeof(str)-1, "%s %s HTTP/1.1\r\n", (url->entity[0]) ? "POST" : "GET", url->file);
 				dprintf(stderr, "> %s", str);
@@ -429,7 +460,7 @@ int request_file(URL *url)
 
 				if( (meta_int = parse_response(url, &id3, &tmp)) < 0)
 				{
-					if(meta_int == -301 || meta_int == -302)
+					if(is_redirect(-meta_int))
 						return meta_int;
 					else
 						return -1;
@@ -474,7 +505,7 @@ int request_file(URL *url)
 		/* send a SHOUTCAST request */
 		case SHOUTCAST:{
 			int meta_int;
-			CSTATE tmp;
+			CSTATE tmp = {};
 
 			SPRINTF(str, "GET %s HTTP/1.0\r\n", url->file);
 			dprintf(stderr, "> %s", str);
@@ -507,7 +538,7 @@ int request_file(URL *url)
 
 			if( (meta_int = parse_response(url, &id3, &tmp)) < 0)
 			{
-				if(meta_int == -301 || meta_int == -302)
+				if(is_redirect(-meta_int))
 					return meta_int;
 				else
 					return -1;
@@ -515,16 +546,20 @@ int request_file(URL *url)
 
 			if(meta_int)
 			{
-				/* hook in the filter function if there is meta */
-				/* data present in the stream */
-				cache[slot].filter_arg = ShoutCAST_InitFilter(meta_int);
-				cache[slot].filter = ShoutCAST_MetaFilter;
+				if (slot < 0) {
+					dprintf(stderr, "error: meta_int != 0 && slot < 0");
+				} else {
+					/* hook in the filter function if there is meta */
+					/* data present in the stream */
+					cache[slot].filter_arg = ShoutCAST_InitFilter(meta_int);
+					cache[slot].filter = ShoutCAST_MetaFilter;
 
-				/* this is a *really bad* way to pass along the argument, */
-				/* since we convert the integer into a pointer instead of */
-				/* passing along a pointer/reference !*/
-				if(cache[slot].filter_arg->state)
-					memmove(cache[slot].filter_arg->state, &tmp, sizeof(CSTATE));
+					/* this is a *really bad* way to pass along the argument, */
+					/* since we convert the integer into a pointer instead of */
+					/* passing along a pointer/reference !*/
+					if(cache[slot].filter_arg->state)
+						memmove(cache[slot].filter_arg->state, &tmp, sizeof(CSTATE));
+				}
 			}
 
 			/* push the created ID3 header into the stream cache */
@@ -566,7 +601,7 @@ int request_file(URL *url)
   if(_ptr) \
   { \
     _ptr = strchr(_ptr, ':'); \
-    for(; !isalnum(*_ptr); _ptr++) {}; \
+    for(; *_ptr && !isalnum(*_ptr); _ptr++) {}; \
     b = atoi(_ptr); \
   } else b = -1; }
 
@@ -574,11 +609,12 @@ int request_file(URL *url)
   char *_ptr; \
   _ptr = strcasestr(header, a); \
   if(_ptr) \
+    _ptr = strchr(_ptr, ':'); \
+  if(_ptr) \
   { \
     unsigned int i; \
-    _ptr = strchr(_ptr, ':'); \
-    for(_ptr++; isspace(*_ptr); _ptr++) {}; \
-    for (i=0; (_ptr[i]!='\n') && (_ptr[i]!='\r') && (_ptr[i]!='\0') && (i<sizeof(b)); i++) b[i] = _ptr[i]; \
+    for(_ptr++; *_ptr==' ' || *_ptr=='\t'; _ptr++) {}; \
+    for (i=0; (_ptr[i]!='\n') && (_ptr[i]!='\r') && (_ptr[i]!='\0') && (i<sizeof(b)-1); i++) b[i] = _ptr[i]; \
     b[i] = 0; \
   } }
 
@@ -593,21 +629,30 @@ void readln(int fd, char *buf)
 
 int parse_response(URL *url, void * /*opt*/, CSTATE *state)
 {
-	char header[2049], /*str[255]*/ str[2049]; // combined with 2nd local str from id3 part
+	char header[16385], /*str[255]*/ str[2049]; // combined with 2nd local str from id3 part
 	char *ptr, chr=0, lastchr=0;
 	int hlen = 0, response;
 	int rval;
 	int fd = url->fd;
+	struct pollfd pfd;
 	meta_interval = 0;
 	chunked = false;
 
-	memset(header, 0, 2049);
+	memset(header, 0, sizeof(header));
 	ptr = header;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
 
 	/* extract the http header from the stream */
 	do
 	{
-		recv(fd, ptr, 1, 0);
+		if(!waitReady(&pfd, -1))
+			return -1;
+
+		/* a server may hang up without the empty line behind its header */
+		if(recv(fd, ptr, 1, 0) != 1)
+			break;
 
 		/* skip all 'CR' symbols */
 		if(*ptr != 13)
@@ -615,23 +660,18 @@ int parse_response(URL *url, void * /*opt*/, CSTATE *state)
 			lastchr = chr; chr = *ptr++; hlen++;
 		}
 
-	} while((hlen < 2048) && ( ! ((chr == 10) && (lastchr == 10))));
+	} while((hlen < (int)sizeof(header) - 1) && ( ! ((chr == 10) && (lastchr == 10))));
 
 	*ptr = 0;
 
 	dprintf(stderr, "----------\n%s----------\n", header);
 
-	/* parse the header fields */
-	ptr = strstr(header, "HTTP/1.1");
-
-	if(!ptr)
-		ptr = strstr(header, "HTTP/1.0");
-
-	if(!ptr)
-		ptr = strstr(header, "ICY");
+	/* the first line says how it went, and some of the fields behind it */
+	/* may name a protocol as well                                       */
+	ptr = header + strspn(header, "\n");
 
 	/* no valid HTTP/1.1 or SHOUTCAST response */
-	if(!ptr)
+	if((strncmp(ptr, "HTTP/1.", 7) && strncmp(ptr, "ICY", 3)) || !strchr(ptr, ' '))
 		return -1;
 
 	response = atoi(strchr(ptr, ' ') + 1);
@@ -641,11 +681,17 @@ int parse_response(URL *url, void * /*opt*/, CSTATE *state)
 		case 200:	errno = 0;
 				break;
 
-		case 301:	/* 'file moved' error */
-		case 302:	/* 'file not found' error */
+		case 301:	/* moved, for good or for now */
+		case 302:
+		case 303:
+		case 307:
+		case 308:
 				errno = ENOENT;
 				STRCPY(err_txt, ptr);
-				getHeaderStr("Location", redirect_url);
+				/* at the start of a line, as the word is part of other fields, */
+				/* and with nothing left of the answer before                   */
+				*redirect_url = '\0';
+				getHeaderStr("\nLocation:", redirect_url);
 				return -1 * response;
 				break;
 
@@ -680,7 +726,9 @@ int parse_response(URL *url, void * /*opt*/, CSTATE *state)
 
 	/* yet another hack: this is only implemented to be able to fetch */
 	/* the playlists from shoutcast */
-	if(strstr(header, "Transfer-Encoding: chunked"))
+	*str = '\0';
+	getHeaderStr("\nTransfer-Encoding:", str);
+	if(strcasestr(str, "chunked"))
 	{
 		chunked = true;
 	}
@@ -784,8 +832,9 @@ int parse_response(URL *url, void * /*opt*/, CSTATE *state)
 
 /******* wrapper functions for the f*() calls ************************/
 
+/* what stands behind the "://", to which ptr points, may have the name too */
 #define transport(a,b,c) \
-    if(strstr(url.url, a)) \
+    if(strstr(url.url, a) && strstr(url.url, a) < ptr) \
     { \
       url.access_mode = b; \
       url.proto_version = c; \
@@ -814,6 +863,14 @@ FILE *f_open(const char *filename, const char *acctype)
 
 	dprintf(stderr, "f_open: %s %s\n", (compatibility_mode) ? "(compatibility mode)" : "", filename);
 
+	/* a longer address does not fit into what is made of it */
+	if(strlen(filename) >= sizeof(url.file))
+	{
+		strcpy(err_txt, "address too long");
+		errno = ENAMETOOLONG;
+		return NULL;
+	}
+
 	/* set default protocol and port */
 	memset(&url, 0, sizeof(URL));
 	url.proto_version = HTTP11;
@@ -824,12 +881,13 @@ FILE *f_open(const char *filename, const char *acctype)
 	for (ptr = url.url; (ptr != NULL) && ((*ptr == ' ') || (*ptr == '	')); ptr++){} ;
 
 	if(ptr != url.url)
-		strcpy(url.url, ptr);
+		memmove(url.url, ptr, strlen(ptr) + 1);
 
 	/* did we get an URL file as argument ? If so, then open */
 	/* this file, read out the url and open the url instead */
 #ifndef DISABLE_URLFILES
-	if( strstr(filename, ".url") || strstr(filename, ".imu"))
+	ptr = strstr(url.url, "://") ? NULL : strrchr(url.url, '.');
+	if(ptr && (!strcasecmp(ptr, ".url") || !strcasecmp(ptr, ".imu")))
 	{
 		fd = fopen(filename, "r");
 
@@ -880,7 +938,6 @@ FILE *f_open(const char *filename, const char *acctype)
 		case MODE_HTTP:	{
 			int follow_url = 1; // used for redirects
 			int redirects = 0;
-			*redirect_url = '\0';
 			while (follow_url)
 			{
 
@@ -969,11 +1026,17 @@ FILE *f_open(const char *filename, const char *acctype)
 							fd = NULL;
 						}
 						follow_url = 0;
-						if (is_redirect(-1*request_res)) {
+						if (is_redirect(-1*request_res) && *redirect_url) {
 							redirects++;
 							dprintf(stderr,"redirected to %s\n",redirect_url);
-							strcpy(url.url,redirect_url);
-							parseURL_url(url);
+							/* a mere path is one on the same server */
+							if (redirect_url[0] == '/' && redirect_url[1] != '/')
+								strcpy(url.file,redirect_url);
+							else
+							{
+								strcpy(url.url,redirect_url);
+								parseURL_url(url);
+							}
 							if (redirects <= MAX_REDIRECTS)
 								follow_url = 1;
 							else
@@ -1189,6 +1252,10 @@ int f_close(FILE *stream)
 		dprintf(stderr, "f_close: removing stream %p from cache[%d]\n", stream, i);
 
 		cache[i].closed = 1;		/* indicate that the cache is closed */
+
+		/* have the fill thread come back from a read() that waits for a */
+		/* station which has gone silent */
+		shutdown(fileno(cache[i].fd), SHUT_RDWR);
 
 		/* remove the cache looks */
 		pthread_mutex_unlock( &cache[i].writeable );
@@ -1614,59 +1681,48 @@ int pop(FILE *fd, char *buf, long len)
 
 	return rval;
 }
+/* as much as asked for, or less only at the end of the stream */
 static int http_read_stream_all(STREAM_CACHE *scache, char *buf, int size)
 {
 	int pos = 0;
 	while (!scache->closed && pos < size) {
 		int len = read(fileno(scache->fd), buf + pos, size - pos);
 		if (len <= 0)
-		{
-			scache->closed = 1;
-			return 0;
-		}
+			break;
 		pos += len;
 	}
 	return pos;
 }
 
-static bool getChunkSizeLine(STREAM_CACHE *scache,char *line,int size)
+/* the size of the next chunk, or 0 at the end of the stream. It stands on a */
+/* line of its own, behind the line end of the chunk before, and may have    */
+/* blanks or an extension behind it, which are of no use here                */
+static int getChunkSize(STREAM_CACHE *scache)
 {
-	char c = 0;
-	int pos = 0,rn = 0,rnc = 4;
-	int len = 0;
-	while((len = read(fileno(scache->fd), &c, 1)) != 0)
-	{
-		if(pos >= size)
-			break;
-		if(c == '\n' || c == '\r')
-		{
-			rn++;
-			if(rn == rnc)
-				break;
-			continue;
-		}
-		if(isxdigit(c)){
-			line[pos++] = c;
-			if(!rn)
-				rnc = 2;
-		}
-		else
-		{
-			break;
-		}
-	}
-	if (len <= 0)
-	{
-		scache->closed = 1;
-		return false;
-	}
-	if(c == '\n' || rn == 2)
-	{
-		line[pos++] = 0;
-		return true;
-	}
+	int size = 0;
+	bool begun = false, skip = false;
+	char c;
 
-	return false;
+	while(read(fileno(scache->fd), &c, 1) == 1)
+	{
+		if(c == '\n' && begun)
+			return size;
+
+		if(c == '\r' || c == '\n' || skip)
+			continue;
+
+		if(isxdigit((unsigned char)c) && size <= INT_MAX / 16)
+		{
+			const char digit[] = { c, '\0' };
+			size = 16 * size + strtol(digit, NULL, 16);
+			begun = true;
+		}
+		else if(begun && (c == ';' || c == ' ' || c == '\t'))
+			skip = true;
+		else
+			break;
+	}
+	return 0;
 }
 
 void *CacheFillThread(void *c)
@@ -1678,18 +1734,14 @@ void *CacheFillThread(void *c)
 
 	set_threadname("netfile:cache");
 	dprintf(stderr, "CacheFillThread: thread started, using stream %p\n", scache->fd);
-	int bufSize = CACHEBTRANS;
-	if(chunked && meta_interval > 0)
-		bufSize = meta_interval;
 
-	char *buf = (char*)malloc(bufSize);
+	char *buf = (char*)malloc(CACHEBTRANS);
 	if(!buf)
 	{
 		dprintf(stderr, "CacheFillThread: fatal error ! Could not allocate memory. Terminating.\n");
 		exit(-1);
 	}
 	int chunkSize = 0;
-	int rest = 0;
 	int rval = 0;
 	int datalen = 0;
 
@@ -1700,7 +1752,7 @@ void *CacheFillThread(void *c)
 		struct pollfd pfd;
 
 		/* has a f_close() call in an other thread already closed the cache ? */
-		datalen = bufSize;
+		datalen = CACHEBTRANS;
 
 		pfd.fd = fileno(scache->fd);
 		pfd.events = POLLIN | POLLPRI;
@@ -1713,81 +1765,34 @@ void *CacheFillThread(void *c)
 			{
 				if(chunkSize <= 0)
 				{
-					chunkSize = 0;
-					char line[32];
-					if(getChunkSizeLine(scache,line,sizeof(line)))
-						chunkSize = strtol(line, NULL, 16);
-
+					chunkSize = getChunkSize(scache);
 					if(!chunkSize)
 					{
 						dprintf(stderr, "CacheFillThread: chunkSize 0\n");
 						break;
 					}
 				}
-				datalen = bufSize;
-				if(chunkSize && chunkSize < datalen)
-				{
-					datalen = chunkSize ;
-				}
-				if(rest)
-				{
-					datalen = rest;
-					rest = 0;
-				}
+				if(chunkSize < datalen)
+					datalen = chunkSize;
 			}
 
 			rval = http_read_stream_all(scache, buf, datalen);
 			if (rval <= 0)
 				break; /* exit cache fill thread if eof and nothing to push */
+			if(chunked)
+				chunkSize -= rval;
+
 			/* if there is a filter function set up for this stream, then */
 			/* we need to call it with the propper arguments */
-			if(!chunked && scache->filter)
+			if(scache->filter)
 			{
 				scache->filter_arg->buf = buf;
 				scache->filter_arg->len = &rval;
 				scache->filter(scache->filter_arg);
-				datalen = rval;
 			}
 
 			if( push(scache->fd, buf, rval) < 0)
 				break;
-
-			if(chunked)
-			{
-				chunkSize -= rval;
-				if(chunkSize <= 0)
-				{
-					rest = bufSize - rval;
-				}
-			}
-			if(chunked && scache->filter)
-			{
-				if(chunkSize > 0)
-				{
-					rval = read(fileno(scache->fd), buf, 1);
-					if (rval <= 0)
-						break;
-					chunkSize -= rval;
-					if(rval)
-					{
-						char ch = buf[0];
-						if(ch > 0)
-						{
-							size_t icybufsize = 256*16+1;
-							char icybuf[icybufsize];
-							memset(icybuf,0, icybufsize);
-							int len = (ch * 16);
-							rval = http_read_stream_all(scache, icybuf,len );
-							if (rval <= 0)
-								break;
-							chunkSize -= rval;
-							ShoutCAST_ParseMetaData(icybuf, scache->filter_arg->state);
-							if(scache->filter_arg->state->cb)
-								scache->filter_arg->state->cb(scache->filter_arg->state);
-						}
-					}
-				}
-			}
 		}
 	}
 	while(!scache->closed);
@@ -1829,7 +1834,13 @@ int f_status(FILE *stream, void (*cb)(void*))
 		{
 			if(cache[i].filter_arg->state)
 			{
-				cache[i].filter_arg->state->cb = cb;
+				CSTATE *state = cache[i].filter_arg->state;
+				std::lock_guard<std::mutex> guard(status_lock);
+
+				state->cb = cb;
+				/* the station may have said its title before */
+				if(cb && state->state == RUNNING)
+					cb(state);
 				rval = 0;
 			}
 			else
@@ -1852,51 +1863,38 @@ void ShoutCAST_ParseMetaData(char *md, CSTATE *state)
 
 	dprintf(stderr, "ShoutCAST_ParseMetaData(%p : %s, %p)\n", md, md, state);
 
-	char *ptr = strstr(md, "StreamTitle=");
+	const char *ptr = strstr(md, "StreamTitle=");
+	if(!ptr)
+		return;
 
-	if(ptr)
+	/* what stands between the quotes, both of which a title may contain: */
+	/* a quote and a semicolon, but only its end has the two in a row     */
+	ptr += strlen("StreamTitle=");
+	const bool quoted = *ptr == '\'';
+	std::string title(quoted ? ptr + 1 : ptr), artist;
+	size_t end = title.find(quoted ? "';" : ";");
+	if(quoted && end == std::string::npos)
+		end = title.rfind('\'');
+	title = title.substr(0, end);
+
+	/* look if there is a dash or a comma that separates artist and title, */
+	/* no separator, simply copy everything into the 'title' field         */
+	size_t dash = title.find(" - ");
+	if(dash == std::string::npos)
+		dash = title.find(", ");
+	if(dash != std::string::npos)
 	{
-		/* look if there is a dash or a comma that separates artist and title */
-		ptr = strstr(md, " - ");
-
-		if(!ptr)
-			ptr = strstr(md, ", ");
-
-		const int bufsize = 4095;
-		/* no separator, simply copy everything into the 'title' field */
-		if(!ptr)
-		{
-			ptr = strchr(md, '=');
-			strncpy(state->title, ptr + 2, bufsize);
-			state->title[bufsize] = '\0';
-			ptr = strchr(state->title, ';');
-			if(ptr)
-				*(ptr - 1) = 0;
-			state->artist[0] = 0;
-		}
-		else
-		{
-			//SKIP()
-			for(int i = 0;(ptr && i < bufsize && *ptr && !isalnum(*ptr)); ++ptr,i++){};
-
-			strncpy(state->title, ptr,bufsize);
-			ptr = strchr(state->title, ';');
-			if(ptr)
-				*(ptr - 1) = 0;
-
-			ptr = strstr(md, "StreamTitle=");
-			ptr = strchr(ptr, '\'');
-			strncpy(state->artist, ptr + 1, bufsize);
-			state->artist[bufsize] = '\0';
-			ptr = strstr(state->artist, " - ");
-			if(!ptr)
-				ptr = strstr(state->artist, ", ");
-
-			if(ptr)
-				*ptr = 0;
-		}
-		state->state = RUNNING;
+		artist = title.substr(0, dash);
+		/* there may be more than one, but a dash without a blank behind it */
+		/* belongs to the title                                             */
+		while(title[dash] == ' ' || ((title[dash] == '-' || title[dash] == ',') && title[dash + 1] == ' '))
+			++dash;
+		title.erase(0, dash);
 	}
+
+	STRCPY(state->artist, artist.c_str());
+	STRCPY(state->title, title.c_str());
+	state->state = RUNNING;
 }
 
 void ShoutCAST_DestroyFilter(void *a)
@@ -1928,163 +1926,76 @@ STREAM_FILTER *ShoutCAST_InitFilter(int meta_int)
 	return arg;
 }
 
+/* takes the meta data out of what the station sends: after each meta_int */
+/* bytes of sound comes one with the length of a block and then the block  */
 void ShoutCAST_MetaFilter(STREAM_FILTER *arg)
 {
-
 	/* bug trap */
 	if(!arg)
 		return;
 
-	FILTERDATA *filterdata = (FILTERDATA*)arg->user;
-	int meta_int = filterdata->meta_int;
-	int len = *arg->len;
-	if(len < 0){
-		dprintf(stderr, "[%s] : error ---> len %i < 0\n",__func__, len);
-		return;
-	}
-	char*buf = (char*)arg->buf;
-	int meta_start;
+	FILTERDATA *data = (FILTERDATA*)arg->user;
+	char *buf = (char*)arg->buf;
+	const int len = *arg->len;
+	int in = 0, out = 0;
 
-#if 0
-	dprintf(stderr, "filter : cnt      : %d\n", filterdata->cnt);
-	dprintf(stderr, "filter : len      : %d\n", filterdata->len);
-	dprintf(stderr, "filter : stored   : %d\n", filterdata->stored);
-	dprintf(stderr, "filter : cnt + len: %d\n", filterdata->cnt + len);
-	dprintf(stderr, "filter : meta_int : %d\n", filterdata->meta_int);
-#endif
-	/* not yet all meta data has been processed */
-	if(filterdata->stored < filterdata->len)
+	while(in < len)
 	{
-		int bsize = (filterdata->len + 1) - filterdata->stored;
-		dprintf(stderr, "filterdata->len %i bsize %i len %i\n",filterdata->len,bsize,len);
-			/*check overload size*/
-			if(bsize > len){
-				dprintf(stderr, "[%s] : error ---> bsize %i > len %i\n",__func__,bsize, len);
-				return;
-			}
-
-		/* if there is some meta data, extract it */
-		/* there can be zero size blocks too */
-		if(filterdata->len)
+		if(data->cnt < data->meta_int)
 		{
-			dprintf(stderr, "filter : ********* partitioned metadata block part 2 ******\n");
+			const int n = std::min(data->meta_int - data->cnt, len - in);
+			memmove(buf + out, buf + in, n);
+			in += n;
+			out += n;
+			data->cnt += n;
+			continue;
+		}
 
-			memmove(filterdata->meta_data + filterdata->stored, buf, bsize);
+		/* most of the blocks are empty */
+		if(!data->len)
+			data->len = 16 * (unsigned char)buf[in++];
 
-			ShoutCAST_ParseMetaData(filterdata->meta_data, arg->state);
+		const int n = std::min(data->len - data->stored, len - in);
+		memmove(data->meta_data + data->stored, buf + in, n);
+		in += n;
+		data->stored += n;
+		if(data->stored < data->len)
+			break;	/* the rest is still to come */
+
+		if(data->len)
+		{
+			data->meta_data[data->len] = '\0';
+
+			std::lock_guard<std::mutex> guard(status_lock);
+			ShoutCAST_ParseMetaData(data->meta_data, arg->state);
 
 			/* call the users callback function */
 			if(arg->state->cb)
 				arg->state->cb(arg->state);
-
-			//dprintf(stderr, "filter : metadata : \n\n\n----------\n%s\n----------\n\n\n", filterdata->meta_data);
-
-			/* remove the metadata and it's size indicator from the buffer */
-			memmove(buf, buf + bsize, len - bsize);
-
-			*arg->len -= bsize;
-			filterdata->cnt = len - bsize;
-			filterdata->stored = 0;
-			filterdata->len = 0;
 		}
-		return;
+		data->cnt = data->stored = data->len = 0;
 	}
 
-	if((filterdata->cnt < meta_int) && ((filterdata->cnt + len) <= meta_int))
-	{
-		/* do nothing; leave the data block and the length variable */
-		/* untouched, update our private counter and return */
-		filterdata->cnt += len;
-		return;
-	}
-
-	/* does a meta data block start in the current block ? */
-	if((filterdata->cnt <= meta_int) && ((filterdata->cnt + len) > meta_int))
-	{
-		meta_start = meta_int - filterdata->cnt;
-
-		/* the first byte of the meta data block tells us how long it is */
-		filterdata->len = 16 * (int)buf[meta_start];
-
-		dprintf(stderr, "filter : ---> metadata %d bytes @ %d\n", filterdata->len, meta_start);
-
-		/****************************************************************/
-		/* case A: the meta data is completely within the current block */
-		/****************************************************************/
-		if((meta_start + filterdata->len) <= len)
-		{
-			int b = meta_start + filterdata->len + 1;
-
-			/* if there is some meta data, extract it; */
-			/* there can be zero size blocks too */
-			if(filterdata->len)
-			{
-				memset(filterdata->meta_data, 0, 4096);
-				memmove(filterdata->meta_data, buf + meta_start, filterdata->len);
-
-				ShoutCAST_ParseMetaData(filterdata->meta_data, arg->state);
-
-				/* call the users callback function */
-				if(arg->state->cb)
-					arg->state->cb(arg->state);
-
-				//dprintf(stderr, "filter : metadata : \n\n\n----------\n%s\n----------\n\n\n", filterdata->meta_data);
-			}
-			/*check negative size*/
-			if(len - b < 0)
-			{
-				dprintf(stderr, "[%s] : error ---> len - b %i\n",__func__,len-b);
-				return;
-			}
-			/* remove the metadata and it's size indicator from the buffer */
-			memmove(buf + meta_start, buf + b, len - b );
-
-			/* adjust the buffersize */
-			*arg->len -= filterdata->len + 1;
-			filterdata->cnt = len - b;
-			filterdata->stored = 0;
-			filterdata->len = 0;
-		}
-
-		/************************************************************************/
-		/* case B: the meta data is partitioned and continues in the next block */
-		/************************************************************************/
-		else
-		{
-			dprintf(stderr, "filter : ********* partitioned metadata block part 1 ******\n");
-
-			/* if there is some meta data, extract it */
-			/* there can be zero size blocks too */
-			if(filterdata->len)
-			{
-				memset(filterdata->meta_data, 0, 4096);
-				filterdata->stored = len - meta_start;
-				memmove(filterdata->meta_data, buf + meta_start, filterdata->stored);
-			}
-
-			*arg->len = meta_start;
-			filterdata->cnt = 0;
-		}
-	}
+	*arg->len = out;
 }
 
 /**************************** utility functions ******************************/
 void parseURL_url(URL& url) {
 	/* now lets see what we have ... */
-	char buffer[2048];
+	char buffer[2 * sizeof(url.host)];	/* encoded, a login takes a third more */
 //	printf("parseURL_url: %s\n", url.url);
 	char *ptr = strstr(url.url, "://");
 	if (!ptr)
 	{
 		url.access_mode = MODE_FILE;
-		strcpy(url.file, url.url);
+		STRCPY(url.file, url.url);
 		url.host[0] = 0;
 		url.port = 0;
 		url.logindata[0] = 0;
 	}
 	else
 	{
-		strcpy(url.host, ptr + 3);
+		STRCPY(url.host, ptr + 3);
 
 		/* select the appropriate transport modes */
 		transport("http",  MODE_HTTP, HTTP11);
@@ -2107,10 +2018,9 @@ void parseURL_url(URL& url) {
 
 		/* extract the file path from the url */
 		ptr = strchr(ptr + 3, '/');
-		if(ptr)
-			strcpy(url.file, ptr);
-		else
-			strcpy(url.file, "/");
+		if(!ptr)
+			ptr = (char*)"/";
+		STRCPY(url.file, ptr);
 
 		/* extract the host part from the url */
 		ptr = strchr(url.host, '/');
@@ -2121,7 +2031,7 @@ void parseURL_url(URL& url) {
 		{
 			*ptr = 0;
 			base64_encode(buffer, url.host);
-			strcpy(url.logindata, buffer);
+			STRCPY(url.logindata, buffer);
 
 			strcpy(buffer, ptr + 1);
 			strcpy(url.host, buffer);
@@ -2136,6 +2046,8 @@ void parseURL_url(URL& url) {
 			url.port = atoi(ptr + 1);
 			*ptr = 0;
 		}
+		else
+			url.port = 80;	/* not the one of an address before */
 	}
 }
 
@@ -2149,10 +2061,12 @@ int base64_encode(char *dest, const char *src)
 	int part_pos;
 	int null_bytes = 0;
 
+	if (dest != NULL)
+		*dest = '\0';
 	if (dest != NULL && src != NULL && (src_len = strlen(src)) > 0)
 	{
 		strcpy(symbols,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
-		char buffer[src_len*2];
+		char buffer[(src_len + 2) / 3 * 4];
 		char *buf_ptr = buffer;
 
 		for (src_pos = 0; src_pos < src_len; src_pos +=3)
@@ -2184,6 +2098,7 @@ int base64_encode(char *dest, const char *src)
 			dest[part_pos] = symbols[(int)buffer[part_pos]];
 		for (part_pos = buf_ptr - buffer - null_bytes ; part_pos < buf_ptr - buffer; part_pos++)
 			dest[part_pos] = '=';
+		dest[part_pos] = '\0';
 	}
 	else
 		retval = 0;

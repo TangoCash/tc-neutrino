@@ -359,7 +359,8 @@ void CMovieBrowser::initMovieCover(void)
 
 	if (m_movieCover)
 	{
-		if (m_movieCover->getPictureName() != cover_file || !got_cover)
+		// no cover in the filter view, not even the one shown before
+		if (m_movieCover->getPictureName() != cover_file || !got_cover || m_settings.gui == MB_GUI_FILTER)
 		{
 			delete m_movieCover;
 			m_movieCover = NULL;
@@ -455,6 +456,8 @@ void CMovieBrowser::refreshMovieInfo(void)
 	if (m_vMovieInfo.empty() || m_movieSelectionHandler == NULL)
 	{
 		m_pcInfo1->clear();
+		// the frame does not belong to the text box
+		updateInfoSelection();
 		return;
 	}
 
@@ -602,7 +605,11 @@ void CMovieBrowser::refreshFilterList(void)
 	m_FilterLines.lineHeader[0] = "";
 
 	if (m_vMovieInfo.empty())
+	{
+		if (m_pcFilter != NULL)
+			m_pcFilter->setLines(&m_FilterLines);
 		return; // exit here if nothing else is to do
+	}
 
 	if (m_settings.filter.item == MB_INFO_MAX_NUMBER)
 	{

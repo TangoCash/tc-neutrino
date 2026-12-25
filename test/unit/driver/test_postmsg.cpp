@@ -24,12 +24,17 @@
 
 #include <config.h>
 #include <global.h>
+#include <driver/abstime.h>
 #include <driver/shutdown_count.h>
 #include <timerd/timermanager.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <new>
 #include <string>
+#include <thread>
+#include <vector>
 #include <unistd.h>
 
 /* rcinput.cpp reaches these from paths this test never runs. Linking the
@@ -234,6 +239,97 @@ TEST_CASE("the queue releases a refused payload at the edges of its own range", 
 	}
 }
 
+namespace
+{
+
+/* Two threads wait for messages at the same time, and messages numbered from 1
+ * are posted one by one. Returns the numbers both were handed and those left
+ * over, in order; 0 stands for a message nobody posted. */
+std::vector<long> numbersReadByTwo(CRCInput &rc, bool priority, int count)
+{
+	std::atomic<bool> stop(false);
+	std::vector<long> got[2];
+	std::thread readers[2];
+	for (int r = 0; r < 2; r++)
+		readers[r] = std::thread([&rc, &stop, &got, r]() {
+			while (!stop) {
+				neutrino_msg_t msg = 0;
+				neutrino_msg_data_t data = 0;
+				rc.getMsg_ms(&msg, &data, 20);
+				if (msg != CRCInput::RC_timeout)
+					got[r].push_back(msg == NeutrinoMessages::SHOW_INFOBAR ? (long) data : 0);
+			}
+		});
+	for (int i = 1; i <= count; i++) {
+		usleep(1000);
+		rc.postMsg(NeutrinoMessages::SHOW_INFOBAR, (neutrino_msg_data_t) i, priority);
+	}
+	stop = true;
+	for (int r = 0; r < 2; r++)
+		readers[r].join();
+
+	std::vector<long> all(got[0]);
+	all.insert(all.end(), got[1].begin(), got[1].end());
+	for (;;) {
+		neutrino_msg_t msg = 0;
+		neutrino_msg_data_t data = 0;
+		rc.getMsg_ms(&msg, &data, 0);
+		if (msg == CRCInput::RC_timeout)
+			break;
+		all.push_back(msg == NeutrinoMessages::SHOW_INFOBAR ? (long) data : 0);
+	}
+	std::sort(all.begin(), all.end());
+	return all;
+}
+
+} // namespace
+
+/* A message wakes both threads, and one of them takes it. Whether the other one
+ * gets as far as to read is a matter of microseconds, hence the number of them.
+ * Where they share one processor it hardly ever does, and the case cannot tell. */
+TEST_CASE("a posted message reaches one of two readers and the other one gets none", "[rcinput]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	std::vector<long> posted;
+	for (int i = 1; i <= 200; i++)
+		posted.push_back(i);
+	CHECK(numbersReadByTwo(rc, true, 200) == posted);
+	CHECK(numbersReadByTwo(rc, false, 200) == posted);
+}
+
+/* The late one goes back to its wait: it is not told that its time is up before
+ * it is. Here, too, it takes a processor for each to see. */
+TEST_CASE("a reader whose message another one took waits until its time is up", "[rcinput]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	int early = 0;
+	for (int round = 0; round < 30; round++) {
+		bool ended_early[2] = { false, false };
+		std::thread readers[2];
+		for (int r = 0; r < 2; r++)
+			readers[r] = std::thread([&rc, &ended_early, r]() {
+				neutrino_msg_t msg = 0;
+				neutrino_msg_data_t data = 0;
+				const uint64_t begin = time_monotonic_us();
+				rc.getMsg_ms(&msg, &data, 40);
+				ended_early[r] = msg == CRCInput::RC_timeout && time_monotonic_us() - begin < 39 * 1000;
+			});
+		usleep(10 * 1000);
+		rc.postMsg(NeutrinoMessages::SHOW_INFOBAR, 0, round % 2 == 0);
+		for (int r = 0; r < 2; r++) {
+			readers[r].join();
+			early += ended_early[r];
+		}
+	}
+	CHECK(early == 0);
+}
+
 TEST_CASE("a message put first comes before the high priority queue", "[rcinput]")
 {
 	requireFreeEventSocket();
@@ -432,4 +528,134 @@ TEST_CASE("an unread payload handed back is released with the queue", "[rcinput]
 		rc.putMsgBack(NeutrinoMessages::EVT_START_PLUGIN, (neutrino_msg_data_t) payload);
 	}
 	REQUIRE(test_array_deletes - before == 1);
+}
+
+namespace
+{
+
+std::atomic<int> ticks(0);
+CRCInput *tick_input = NULL;
+
+void countTick()
+{
+	ticks++;
+}
+
+void slowTick()
+{
+	ticks++;
+	usleep(30 * 1000);
+}
+
+void lastTick()
+{
+	ticks++;
+	tick_input->setTick(NULL, 0);
+}
+
+/* How long a wait took that no message ended, in ms; -1 for one that a
+ * message did end. */
+long idleWait(CRCInput &rc, int timeout_ms)
+{
+	neutrino_msg_t got = 0;
+	neutrino_msg_data_t gotdata = 0;
+	const int64_t begin = time_monotonic_ms();
+	rc.getMsg_ms(&got, &gotdata, timeout_ms);
+	return got == CRCInput::RC_timeout ? (long)(time_monotonic_ms() - begin) : -1;
+}
+
+} // namespace
+
+TEST_CASE("a tick runs while a reader waits and leaves its timeout alone", "[rcinput][tick]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	ticks = 0;
+	rc.setTick(countTick, 10 * 1000);
+	const long waited = idleWait(rc, 200);
+	REQUIRE(waited >= 199);
+	REQUIRE(waited < 1000);
+	REQUIRE(ticks >= 2);
+	REQUIRE(ticks <= 20);
+
+	// a reader that does not wait gets no tick
+	usleep(20 * 1000);
+	const int before = ticks;
+	REQUIRE(idleWait(rc, 0) >= 0);
+	REQUIRE(ticks == before);
+
+	rc.setTick(NULL, 0);
+	REQUIRE(idleWait(rc, 50) >= 49);
+	REQUIRE(ticks == before);
+}
+
+TEST_CASE("a tick that takes longer than its interval does not keep the timeout away", "[rcinput][tick]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	ticks = 0;
+	rc.setTick(slowTick, 1000);
+	const long waited = idleWait(rc, 200);
+	REQUIRE(waited >= 199);
+	REQUIRE(waited < 1000);
+	REQUIRE(ticks >= 1);
+	rc.setTick(NULL, 0);
+}
+
+TEST_CASE("a timer removed meanwhile does not begin the wait anew", "[rcinput]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	uint32_t timer = rc.addTimer(300 * 1000, true);
+	std::thread remover([&rc, &timer]() {
+		usleep(100 * 1000);
+		rc.killTimer(timer);
+	});
+	const long waited = idleWait(rc, 500);
+	remover.join();
+	REQUIRE(waited >= 499);
+	REQUIRE(waited < 750);
+}
+
+TEST_CASE("a tick may end itself", "[rcinput][tick]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	ticks = 0;
+	tick_input = &rc;
+	rc.setTick(lastTick, 5 * 1000);
+	REQUIRE(idleWait(rc, 100) >= 99);
+	REQUIRE(ticks == 1);
+	tick_input = NULL;
+}
+
+TEST_CASE("timers and messages come through beside a tick", "[rcinput][tick]")
+{
+	requireFreeEventSocket();
+
+	CRCInput rc;
+
+	ticks = 0;
+	rc.setTick(countTick, 10 * 1000);
+	const int timer = rc.addTimer(100 * 1000, true);
+	neutrino_msg_t got = 0;
+	neutrino_msg_data_t gotdata = 0;
+	rc.getMsg_ms(&got, &gotdata, 5000);
+	REQUIRE(got == NeutrinoMessages::EVT_TIMER);
+	REQUIRE(gotdata == (neutrino_msg_data_t) timer);
+	REQUIRE(ticks >= 1);
+
+	REQUIRE(rc.postMsg(NeutrinoMessages::STANDBY_ON, 7, false));
+	rc.getMsg_ms(&got, &gotdata, 5000);
+	REQUIRE(got == NeutrinoMessages::STANDBY_ON);
+	REQUIRE(gotdata == 7);
+	rc.setTick(NULL, 0);
 }

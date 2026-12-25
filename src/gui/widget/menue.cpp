@@ -979,8 +979,11 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 							fader.StartFadeIn();
 						checkHints();
 						paint();
+						pos = selected;
 						break;
 				}
+				// the action may have taken longer than the timeout
+				timeoutEnd = CRCInput::calcTimeoutEnd(g_settings.timing[SNeutrinoSettings::TIMING_MENU]);
 				continue;
 			}
 			bool dk_swallow = false;
@@ -988,7 +991,8 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 				CMenuItem* titem = items[i];
 				if ((titem->directKey != CRCInput::RC_nokey) && (titem->directKey == msg)) {
 					if (titem->isSelectable()) {
-						items[selected]->paint( false );
+						if (selected >= 0 && selected < (int)items.size())
+							items[selected]->paint( false );
 						selected= i;
 						if (selected > page_start[current_page + 1] || selected < page_start[current_page]) {
 							/* different page */
@@ -1073,6 +1077,9 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 							pos -= dir * items.size();
 						wrap = true;
 				}
+				/* pos is -1 while no row can be selected */
+				if (pos < 0)
+					pos = 0;
 				if (!items.empty() && pos >= (int)items.size())
 					pos = (int)items.size() - 1;
 				do {
@@ -1082,7 +1089,8 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 					if (item->isSelectable()) {
 						if (pos < page_start[current_page + 1] && pos >= page_start[current_page]) {
 							/* in current page */
-							items[selected]->paint(false);
+							if (selected >= 0 && selected < (int)items.size())
+								items[selected]->paint(false);
 							item->activateNotify();
 							item->paint(true);
 							paintHint(pos);
@@ -1139,12 +1147,16 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 						rv = item->exec( this );
 					}
 
+#if defined(ENABLE_GRAPHLCD) || defined(ENABLE_LCD4LINUX)
+					// the action may have built the list anew, without the item
+					item = (selected >= 0 && selected < (int)items.size()) ? items[selected] : NULL;
+#endif
 #ifdef ENABLE_GRAPHLCD
-					if (g_settings.glcd_enable && !cGLCD::getInstance()->GetCfgMode())
+					if (item && g_settings.glcd_enable && !cGLCD::getInstance()->GetCfgMode())
 						cGLCD::lockChannel(g_Locale->getText(LOCALE_MAINMENU_HEAD), item->lcd_text, 0);
 #endif
 #ifdef ENABLE_LCD4LINUX
-					if (g_settings.lcd4l_support)
+					if (item && g_settings.lcd4l_support)
 						CLCD4l::getInstance()->CreateMenuFile(item->lcd_text, g_settings.lcd4l_convert);
 #endif
 
@@ -1160,8 +1172,8 @@ int CMenuWidget::exec(CMenuTarget* parent, const std::string &)
 							if (fade && washidden)
 								fader.StartFadeIn();
 							checkHints();
-							pos = selected;
 							paint();
+							pos = selected;
 							break;
 					}
 				} else
@@ -1329,6 +1341,8 @@ void CMenuWidget::checkHints()
 
 void CMenuWidget::calcSize()
 {
+	const int height_old = height;
+
 	// recalc min_width
 	min_width = 0;
 	int mwidth = std::min(mwidth_save, 100);
@@ -1398,6 +1412,9 @@ void CMenuWidget::calcSize()
 	}
 	maxItemHeight = std::max(heightCurrPage, maxItemHeight);
 	page_start.push_back(items.size());
+	// a list that was built anew may have fewer pages
+	if (current_page >= total_pages)
+		current_page = total_pages - 1;
 
 	iconOffset= 0;
 	for (unsigned int i= 0; i< items.size(); i++)
@@ -1450,6 +1467,13 @@ void CMenuWidget::calcSize()
 	}
 
 	setMenuPos(full_width);
+
+	/* The footer and the hint box are kept from one paint to the next, and both
+	 * lie below the rows. With more or fewer rows they belong somewhere else,
+	 * also when the corner of the menu stays where it is: take them off the
+	 * screen as setMenuPos() does for a new corner. */
+	if (height != height_old)
+		ResetModules();
 }
 
 void CMenuWidget::initSelectable()
@@ -1499,6 +1523,14 @@ void CMenuWidget::paint()
 		CInfoClock::getInstance()->block();
 
 	calcSize();
+
+	// a list that was built anew may have lost the selected row
+	if (selected >= (int)items.size())
+	{
+		selected = (int)items.size() - 1;
+		while (selected >= 0 && !items[selected]->isSelectable())
+			selected--;
+	}
 
 	CVFD::getInstance()->setMode(CVFD::MODE_MENU_UTF8 /*, nameString.c_str()*/);
 
@@ -2592,33 +2624,33 @@ CMenuForwarder::CMenuForwarder(	const neutrino_locale_t Text, const bool Active,
 					neutrino_msg_t DirectKey, const char * const IconName, const char * const IconName_Info_right, bool IsStatic)
 					: CMenuItem(Active, DirectKey, IconName, IconName_Info_right, IsStatic)
 {
-	init("", Text, Option, NULL, Target, ActionKey);
+	init("", Text, &Option, NULL, Target, ActionKey);
 }
 
 CMenuForwarder::CMenuForwarder(	const std::string& Text, const bool Active, const std::string &Option, CMenuTarget* Target, const char * const ActionKey,
 					neutrino_msg_t DirectKey, const char * const IconName, const char * const IconName_Info_right, bool IsStatic)
 					: CMenuItem(Active, DirectKey, IconName, IconName_Info_right, IsStatic)
 {
-	init(Text, NONEXISTANT_LOCALE, Option, NULL, Target, ActionKey);
+	init(Text, NONEXISTANT_LOCALE, &Option, NULL, Target, ActionKey);
 }
 
 CMenuForwarder::CMenuForwarder(	const neutrino_locale_t Text, const bool Active, const char * const Option, CMenuTarget* Target, const char * const ActionKey,
 					neutrino_msg_t DirectKey, const char * const IconName, const char * const IconName_Info_right, bool IsStatic)
 					: CMenuItem(Active, DirectKey, IconName, IconName_Info_right, IsStatic)
 {
-	init("", Text, "", Option, Target, ActionKey);
+	init("", Text, NULL, Option, Target, ActionKey);
 }
 
 CMenuForwarder::CMenuForwarder(	const std::string& Text, const bool Active, const char * const Option, CMenuTarget* Target, const char * const ActionKey,
 					neutrino_msg_t DirectKey, const char * const IconName, const char * const IconName_Info_right, bool IsStatic)
 					: CMenuItem(Active, DirectKey, IconName, IconName_Info_right, IsStatic)
 {
-	init(Text, NONEXISTANT_LOCALE, "", Option, Target, ActionKey);
+	init(Text, NONEXISTANT_LOCALE, NULL, Option, Target, ActionKey);
 }
 
 void CMenuForwarder::init(	const std::string &Text,
 				const neutrino_locale_t Name,
-				const std::string &sOption,
+				const std::string *sOption,
 				const char * const cOption,
 				CMenuTarget* Target,
 				const char * const ActionKey)
@@ -2626,13 +2658,10 @@ void CMenuForwarder::init(	const std::string &Text,
 	nameString = Text;
 	name = Name;
 
-	if (sOption.empty())
-	{
-		option_string = cOption ? cOption : "";
-		option_string_ptr = &option_string;
-	}
-	else
-		option_string_ptr = &sOption;
+	/* The caller's string is read again whenever the row is painted, also
+	   when it is empty now: what the row opens may be what fills it. */
+	option_string = cOption ? cOption : "";
+	option_string_ptr = sOption ? sOption : &option_string;
 
 	jumpTarget = Target;
 	actionKey = ActionKey ? ActionKey : "";

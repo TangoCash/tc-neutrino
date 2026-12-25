@@ -135,9 +135,13 @@ public:
 
 	CSectionsdClient::CurrentNextInfo getCurrentNextInfo() const { return info_CurrentNext; }
 
-	void init_livestreamInfo() { initLiveStreamInfo(); }
-	std::string get_livestreamInfo1() { return _livestreamInfo1; }
-	std::string get_livestreamInfo2() { return _livestreamInfo2; }
+	/* What the web channel that plays says about its stream: title and
+	   data, empty while nothing is known. The displays ask from threads of
+	   their own, so each caller gets copies. */
+	virtual void	getLivestreamInfo(std::string &info1, std::string &info2) = 0;
+
+	/* the bar is up and shows a file, not a channel */
+	virtual bool	showsFile() const = 0;
 
 	uint32_t getUpdateTimer(void)
 	{
@@ -152,12 +156,8 @@ public:
 	sigc::signal<void> OnEnableRadiotext;
 
 protected:
-	virtual void	initLiveStreamInfo() = 0;
-
 	t_channel_id	current_channel_id;
 	CSectionsdClient::CurrentNextInfo info_CurrentNext;
-	std::string	_livestreamInfo1;
-	std::string	_livestreamInfo2;
 	uint32_t	lcdUpdateTimer;
 	int		zap_mode;
 };

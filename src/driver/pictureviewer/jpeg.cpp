@@ -24,12 +24,14 @@
 
 #include <global.h>
 #include "pictureviewer.h"
+#include "picsize.h"
 #include "picv_client_server.h"
 
 #undef HAVE_STDLIB_H // -Werror complain
 extern "C" {
 #include <jpeglib.h>
 }
+#include "picjpeg.h"
 
 #define MIN(a,b) ((a)>(b)?(b):(a))
 
@@ -71,6 +73,7 @@ int fh_jpeg_load(const char *filename,unsigned char **buffer,int* x,int* y)
 	struct jpeg_decompress_struct cinfo;
 	struct jpeg_decompress_struct *ciptr;
 	struct r_jpeg_error_mgr emgr;
+	struct jpeg_progress_mgr progress;
 	unsigned char *bp;
 	int px,py,c, ix;
 	FILE *fh;
@@ -115,6 +118,7 @@ int fh_jpeg_load(const char *filename,unsigned char **buffer,int* x,int* y)
 	else
 		ciptr->scale_denom=1;
 
+	picJpegLimit(ciptr, &progress, (size_t) *x * *y * 3);
 	jpeg_start_decompress(ciptr);
 
 	px=ciptr->output_width; py=ciptr->output_height;
@@ -122,11 +126,15 @@ int fh_jpeg_load(const char *filename,unsigned char **buffer,int* x,int* y)
 	if(px > *x || py > *y)
 	{
 		// pic act larger, e.g. because of not responding jpeg server
-		free(*buffer);
-		*buffer = (unsigned char*) malloc(px*py*3);
-		*x = px;
-		*y = py;
+		if (!picNewBuffer(buffer, px, py, 3))
+		{
+			jpeg_destroy_decompress(ciptr);
+			fclose(fh);
+			return(FH_ERROR_MALLOC);
+		}
 	}
+	*x = px;
+	*y = py;
 
 	if(c==3)
 	{
@@ -170,6 +178,13 @@ int fh_jpeg_getsize(const char *filename,int *x,int *y, int wanted_width, int wa
 	jpeg_create_decompress(&cinfo);
 	jpeg_stdio_src(&cinfo,fh);
 	jpeg_read_header(&cinfo,TRUE);
+	// not made into RGB by the library, which says so only when the decoding starts
+	if(cinfo.jpeg_color_space==JCS_CMYK || cinfo.jpeg_color_space==JCS_YCCK || cinfo.jpeg_color_space==JCS_UNKNOWN)
+	{
+		jpeg_destroy_decompress(&cinfo);
+		fclose(fh);
+		return(FH_ERROR_FORMAT);
+	}
 	cinfo.out_color_space=JCS_RGB;
 	// should be more flexible...
 	if((int)cinfo.image_width/8 >= wanted_width ||
@@ -184,7 +199,8 @@ int fh_jpeg_getsize(const char *filename,int *x,int *y, int wanted_width, int wa
 	else
 		cinfo.scale_denom=1;
 
-	jpeg_start_decompress(&cinfo);
+	// the size only: starting to decode takes the memory of the whole picture for a progressive one
+	jpeg_calc_output_dimensions(&cinfo);
 	*x=cinfo.output_width; *y=cinfo.output_height;
 	jpeg_destroy_decompress(&cinfo);
 	fclose(fh);

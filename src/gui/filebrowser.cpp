@@ -821,7 +821,7 @@ bool CFileBrowser::exec(const char * const dirname)
 					question = std::string(g_Locale->getText(LOCALE_FILEBROWSER_DODELETE1)) + " " + shown + " " +
 					           g_Locale->getText(LOCALE_FILEBROWSER_DODELETE2);
 				// No first: one OK too many must not delete anything
-				if (ShowMsg(LOCALE_FILEBROWSER_DELETE, question, CMsgBox::mbrNo, CMsgBox::mbNoYes)==CMsgBox::mbrYes)
+				if (ShowMsg(LOCALE_FILEBROWSER_DELETE, question, CMsgBox::mbrNo, CMsgBox::mbYesNo)==CMsgBox::mbrYes)
 				{
 					std::string n = filelist[selected].Name;
 					recursiveDelete(n.c_str());
@@ -1227,13 +1227,13 @@ void CFileBrowser::paintItem(unsigned int pos)
 
 	if ( !actual_file->Name.empty() )
 	{
-		std::string fname_temp = actual_file->Name;
-		fname_temp = str_replace("%20", " ", fname_temp);
-		fname_temp = str_replace("%26", "&", fname_temp);
-		actual_file->Name = fname_temp;
+		// radio genres are listed with %20 and %26; Name stays as it is, it can be the path
+		std::string shown = actual_file->getFileName();
+		str_replace("%20", " ", shown);
+		str_replace("%26", "&", shown);
 
 		if (currpos == selected)
-			CVFD::getInstance()->showMenuText(0, FILESYSTEM_ENCODING_TO_UTF8_STRING(actual_file->getFileName()).c_str(), -1, true); // UTF-8
+			CVFD::getInstance()->showMenuText(0, FILESYSTEM_ENCODING_TO_UTF8_STRING(shown).c_str(), -1, true); // UTF-8
 
 		switch(actual_file->getType())
 		{
@@ -1295,7 +1295,7 @@ void CFileBrowser::paintItem(unsigned int pos)
 		}
 
 		int col1_offset = OFFSET_INNER_MID + icon_w + OFFSET_INNER_MID;
-		fnt_item->RenderString(x + col1_offset, ypos + item_height, col1_width - col1_offset, FILESYSTEM_ENCODING_TO_UTF8_STRING(actual_file->getFileName()), color);
+		fnt_item->RenderString(x + col1_offset, ypos + item_height, col1_width - col1_offset, FILESYSTEM_ENCODING_TO_UTF8_STRING(shown), color);
 
 		if( S_ISREG(actual_file->Mode) )
 		{
@@ -1351,7 +1351,7 @@ void CFileBrowser::paintItem(unsigned int pos)
 			char timestring[18];
 			time_t rawtime;
 			rawtime = actual_file->Time;
-			strftime(timestring, 18, "%d-%m-%Y %H:%M", gmtime(&rawtime));
+			strftime(timestring, 18, "%d-%m-%Y %H:%M", localtime(&rawtime));
 			/* right align directory time */
 			int time_w = fnt_item->getRenderWidth(timestring);
 			fnt_item->RenderString(x + width - SCROLLBAR_WIDTH - OFFSET_INNER_MID - time_w, ypos + item_height, time_w, timestring, color);
@@ -1414,6 +1414,7 @@ bool chooserDir(std::string &setting_dir, bool test_dir, const char *action_str,
 		const char * newdir = b.getSelectedFile()->Name.c_str();
 		if(test_dir && check_dir(newdir,allow_tmp)) {
 			printf("%s %s dir %s\n",wrong_str ,action_str, newdir);
+			ShowMsg(LOCALE_MESSAGEBOX_ERROR, g_Locale->getText(LOCALE_FILEBROWSER_WRONG_DIR), CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_ERROR);
 			return false;
 		} else {
 			setSettingsText(setting_dir, b.getSelectedFile()->Name);

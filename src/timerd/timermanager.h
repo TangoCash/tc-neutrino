@@ -52,6 +52,10 @@ class CTimerEvent
 	time_t                     stopTime;      // 0 = one time shot
 	time_t                     announceTime;  // when should event be announced (0=none)
 
+	/* The alarmTime of a turn that was cancelled when it was announced: it
+	   passes in silence. 0 = none; a new alarmTime is a turn of its own. */
+	time_t                     calledOff = 0;
+
 //	CTimerEvent();
 	CTimerEvent( CTimerd::CTimerEventTypes evtype, int mon = 0, int day = 0, int hour = 0, int min = 0, CTimerd::CTimerEventRepeat evrepeat = CTimerd::TIMERREPEAT_ONCE, uint32_t repeatcount = 1);
 	CTimerEvent( CTimerd::CTimerEventTypes evtype, time_t announcetime, time_t alarmtime, time_t stoptime, CTimerd::CTimerEventRepeat evrepeat = CTimerd::TIMERREPEAT_ONCE, uint32_t repeatcount = 1);
@@ -253,6 +257,9 @@ public:
 	int addEvent(CTimerEvent*,bool save = true);
 	bool removeEvent(int eventID);
 	bool stopEvent(int eventID);
+	/* Lets the coming turn of every announced event of this type pass without
+	   firing it; a repeated one stays for its next turn. */
+	void callOff(CTimerd::CTimerEventTypes type);
 	CTimerEvent* getNextEvent();
 	int lockEvents();
 	int unlockEvents();
@@ -264,7 +271,9 @@ public:
 	int rescheduleEvent(int eventID, time_t announceTime, time_t alarmTime, time_t stopTime);
 	int adjustEvent(int eventID, time_t announceTime, time_t alarmTime, time_t stopTime);
 	void saveEventsToConfig();
-	void loadEventsFromConfig();
+	/* Reads the saved timers. A single one whose time is over is dropped
+	   and a repeated one gets its next turn, by a clock that is right. */
+	void loadEventsFromConfig(bool clock_right = true);
 	bool shutdown();
 	void shutdownOnWakeup(int currEventId);
 	void getRecordingSafety(int &pre, int &post){pre=m_extraTimeStart;post=m_extraTimeEnd;}

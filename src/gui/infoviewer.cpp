@@ -216,9 +216,6 @@ void CInfoViewer::Init()
 
 	infobar_txt = NULL;
 
-	_livestreamInfo1.clear();
-	_livestreamInfo2.clear();
-
 	if (analogclock_buf) {
 		delete analogclock_buf;
 		analogclock_buf = NULL;
@@ -527,9 +524,7 @@ void CInfoViewer::show_current_next(bool new_chan, int  epgpos)
 		else
 			loc = LOCALE_INFOVIEWER_EPGNOTLOAD;
 
-		_livestreamInfo1.clear();
-		_livestreamInfo2.clear();
-		if (!showLivestreamInfo())
+		if (!showLivestreamInfo(true))
 			display_Info(g_Locale->getText(loc), NULL);
 	} else {
 		show_Data ();
@@ -759,8 +754,10 @@ void CInfoViewer::showTitle(CZapitChannel * channel, const bool calledFromNumZap
 				BoxEndX - (ChanNameX + 2*OFFSET_INNER_MID) - time_width - OFFSET_INNER_MID - ChanNumWidth,
 				ChannelName, color /*COL_INFOBAR_TEXT*/, 0, renderFlag);
 			//provider name
-			if(g_settings.infobar_show_channeldesc && channel->pname){
-				std::string prov_name = channel->pname;
+			std::string prov_name;
+			if (g_settings.infobar_show_channeldesc)
+				prov_name = CServiceManager::getInstance()->GetProviderName(channel);
+			if (!prov_name.empty()) {
 				prov_name=prov_name.substr(prov_name.find_first_of("]")+1);
 
 				int chname_width = g_Font[SNeutrinoSettings::FONT_TYPE_INFOBAR_CHANNAME]->getRenderWidth (ChannelName);
@@ -990,8 +987,11 @@ void CInfoViewer::setInfobarTimeout(int timeout_ext)
 	timeoutEnd = CRCInput::calcTimeoutEnd(timeout + timeout_ext);
 }
 
-void CInfoViewer::initLiveStreamInfo()
+void CInfoViewer::getLivestreamInfo(std::string &info1, std::string &info2)
 {
+	info1.clear();
+	info2.clear();
+
 	CZapitChannel *cc = CZapit::getInstance()->GetCurrentChannel();
 	bool web_mode = (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webtv || CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webradio);
 	if (cc && web_mode)
@@ -1128,32 +1128,43 @@ void CInfoViewer::initLiveStreamInfo()
 
 		}
 
-		if (livestreamInfo1 != _livestreamInfo1)
-			_livestreamInfo1 = livestreamInfo1;
-
-		if (livestreamInfo2 != _livestreamInfo2)
-			_livestreamInfo2 = livestreamInfo2;
+		info1 = livestreamInfo1;
+		info2 = livestreamInfo2;
 	}
 }
 
-bool CInfoViewer::showLivestreamInfo()
+/* the line shows this text; one that is not painted shows none */
+static bool infoTextShown(CComponentsTextTransp *txt, const std::string &text)
 {
+	if (txt == NULL || !txt->isPainted())
+		return text.empty();
+	return txt->getText() == text;
+}
+
+bool CInfoViewer::showLivestreamInfo(bool again)
+{
+	/* The number zap and the virtual zap show channels that do not play:
+	   the stream info is not theirs. */
+	if (zap_mode != IV_MODE_DEFAULT && current_channel_id != CZapit::getInstance()->GetCurrentChannelID())
+		return false;
+
 	bool web_mode = (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webtv || CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webradio);
 	if (web_mode && (info_CurrentNext.current_uniqueKey == 0 && info_CurrentNext.next_uniqueKey == 0))
 	{
 		/* Called for every message the infobar loop reads, web radio's
 		   spectrum timer among them (20 a second): paint only what changed,
-		   as the evo infobar does, or the lines flicker. */
-		std::string old_info1 = _livestreamInfo1;
-		std::string old_info2 = _livestreamInfo2;
+		   or the lines flicker. What they show now decides: show_Data()
+		   writes there as well. */
+		std::string info1, info2;
+		getLivestreamInfo(info1, info2);
 
-		initLiveStreamInfo();
+		if (again || !infoTextShown(txt_curr_event, info1) || !infoTextShown(txt_next_event, info2))
+			display_Info(info1.c_str(), info2.c_str(), false);
 
-		if (_livestreamInfo1 != old_info1 || _livestreamInfo2 != old_info2)
-		{
-			display_Info(_livestreamInfo1.c_str(), _livestreamInfo2.c_str(), false);
+		/* These compare for themselves. The audio button gets the name of
+		   the track once the stream plays, with or without stream info. */
+		if (showButtonBar)
 			infoViewerBB->showBBButtons(true);
-		}
 		return true;
 	}
 	return false;
@@ -1172,9 +1183,6 @@ void CInfoViewer::loop(bool show_dot)
 
 	if (isVolscale)
 		CVolume::getInstance()->showVolscale();
-
-	_livestreamInfo1.clear();
-	_livestreamInfo2.clear();
 
 	while (!(res & (messages_return::cancel_info | messages_return::cancel_all))) {
 		g_RCInput->getMsgAbsoluteTimeout (&msg, &data, &timeoutEnd);
@@ -2148,7 +2156,8 @@ void CInfoViewer::show_Data (bool calledFromEvent)
 		if (!timeset)
 			snprintf(runningRest, sizeof(runningRest), "%d %s", info_CurrentNext.current_zeit.dauer / 60, unit_short_minute);
 		else if (jetzt < info_CurrentNext.current_zeit.startzeit)
-			snprintf(runningRest, sizeof(runningRest), "%s %d %s", g_Locale->getText(LOCALE_WORD_IN), seit, unit_short_minute);
+			snprintf(runningRest, sizeof(runningRest), "%s %d %s", g_Locale->getText(LOCALE_WORD_IN),
+					(int) ((info_CurrentNext.current_zeit.startzeit - jetzt + 30) / 60), unit_short_minute);
 		else {
 			runningPercent = (jetzt - info_CurrentNext.current_zeit.startzeit) * 100 / info_CurrentNext.current_zeit.dauer;
 			if (runningPercent > 100)
@@ -2312,6 +2321,7 @@ void CInfoViewer::killTitle()
 	if (is_visible)
 	{
 		is_visible = false;
+		fileplay = 0;
 		infoViewerBB->is_visible = false;
 
 		// InfoIcons

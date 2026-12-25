@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <OpenThreads/Mutex>
 #include <OpenThreads/ScopedLock>
@@ -118,10 +119,10 @@ class CFrameBuffer : public sigc::trackable
 
 		struct rawIcon
 		{
-			uint16_t width;
-			uint16_t height;
+			int width;
+			int height;
 			uint8_t transp;
-			fb_pixel_t * data;
+			std::shared_ptr<fb_pixel_t> data; // held by the cache and by whoever uses the icon
 		};
 
 		std::string     iconBasePath;
@@ -151,6 +152,10 @@ class CFrameBuffer : public sigc::trackable
 		bool locked;
 		std::map<std::string, rawIcon> icon_cache;
 		int cache_size;
+		unsigned int icon_cache_clears;	// how often clearIconCache() has run
+		std::mutex icon_cache_mutex;	// for the three above, not held while an icon is loaded or painted
+		bool loadIcon(const std::string & filename, const unsigned char offset, rawIcon & icon);
+		void cacheIcon(const std::string & filename, const rawIcon & icon, const unsigned int clears);
 
 		int *q_circle;
 		bool corner_tl, corner_tr, corner_bl, corner_br;
@@ -300,7 +305,8 @@ class CFrameBuffer : public sigc::trackable
 
 		void paintBackground();
 
-		void SaveScreen(int x, int y, int dx, int dy, fb_pixel_t * const memp);
+		/* returns false while the frame buffer is off: memp gets an empty area then, not what is on the screen */
+		bool SaveScreen(int x, int y, int dx, int dy, fb_pixel_t * const memp);
 		void RestoreScreen(const int& x, const int& y, const int& dx, const int& dy, fb_pixel_t * const memp);
 
 		void Clear();

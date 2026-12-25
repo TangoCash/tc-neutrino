@@ -160,6 +160,9 @@ private:
 	void check_channellogo_ca_SettingsChange();
 	void sendNoEpg(const t_channel_id channel_id);
 	bool showLivestreamInfo();
+	/* the stream info on the event lines, for the GUI's thread alone */
+	std::string _livestreamInfo1;
+	std::string _livestreamInfo2;
 
 	enum
 	{
@@ -326,8 +329,11 @@ public:
 		ResetPBars();
 	};
 
-protected:
-	//NI: fills _livestreamInfo1/_livestreamInfo2 without painting, see init_livestreamInfo()
-	void initLiveStreamInfo() override;
+	//NI: reads the stream info without painting, see CInfoViewerBase
+	void getLivestreamInfo(std::string &info1, std::string &info2) override;
+	bool showsFile() const override
+	{
+		return is_visible && fileplay;
+	}
 };
 #endif

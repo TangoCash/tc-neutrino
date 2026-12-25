@@ -33,11 +33,15 @@
 #include <config.h>
 #endif
 #include <global.h>
+#include <errno.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <sched.h>
 
+#include <algorithm>
+
 #include <neutrino.h>
+#include <driver/abstime.h>
 #include <driver/audioplay.h>
 #include <driver/netfile.h>
 #include <eitd/edvbstring.h> // UTF8
@@ -46,10 +50,31 @@
 void CAudioPlayer::stop()
 {
 	state = CBaseDec::STOP_REQ;
-	if(thrPlay)
-		pthread_join(thrPlay,NULL);
+	while (thrPlay && pthread_tryjoin_np(thrPlay, NULL) == EBUSY)
+	{
+		usleep(10000);
+		// each time, as a decoder that is done with a jump sets it to PLAY
+		state = CBaseDec::STOP_REQ;
+	}
 	thrPlay = 0;
 	state = CBaseDec::STOP;
+}
+bool CAudioPlayer::shutdown(int timeout_ms)
+{
+	const int64_t end = time_monotonic_ms() + timeout_ms;
+	m_shut = true;
+	while (m_decoding > 0)
+	{
+		// each time, as a decoder that is done with a jump sets it to PLAY
+		state = CBaseDec::STOP_REQ;
+		const int64_t left = end - time_monotonic_ms();
+		if (left <= 0)
+			return false;
+		usleep(std::min<int64_t>(left, 10) * 1000);
+	}
+	// the last request can have come when the decoder was done already
+	state = CBaseDec::STOP;
+	return true;
 }
 void CAudioPlayer::pause()
 {
@@ -60,27 +85,29 @@ void CAudioPlayer::pause()
 }
 void CAudioPlayer::ff(unsigned int seconds)
 {
+	// ends a scan the other way first, or the decoder could take the seconds for that way
+	CBaseDec::State scan = CBaseDec::REV;
+	state.compare_exchange_strong(scan, CBaseDec::PLAY);
 	m_SecondsToSkip = seconds;
-	if(state==CBaseDec::PLAY || state==CBaseDec::PAUSE || state==CBaseDec::REV)
+	if(state==CBaseDec::PLAY || state==CBaseDec::PAUSE)
 		state=CBaseDec::FF;
-	else if(state==CBaseDec::FF)
+	else if(state==CBaseDec::FF && !seconds)
 		state=CBaseDec::PLAY;
 }
 void CAudioPlayer::rev(unsigned int seconds)
 {
+	CBaseDec::State scan = CBaseDec::FF;
+	state.compare_exchange_strong(scan, CBaseDec::PLAY);
 	m_SecondsToSkip = seconds;
-	if(state==CBaseDec::PLAY || state==CBaseDec::PAUSE || state==CBaseDec::FF)
+	if(state==CBaseDec::PLAY || state==CBaseDec::PAUSE)
 		state=CBaseDec::REV;
-	else if(state==CBaseDec::REV)
+	else if(state==CBaseDec::REV && !seconds)
 		state=CBaseDec::PLAY;
 }
 CAudioPlayer* CAudioPlayer::getInstance()
 {
-	static CAudioPlayer* AudioPlayer = NULL;
-	if(AudioPlayer == NULL)
-	{
-		AudioPlayer = new CAudioPlayer();
-	}
+	// made by the first caller, whichever thread that is on
+	static CAudioPlayer* const AudioPlayer = new CAudioPlayer();
 	return AudioPlayer;
 }
 
@@ -107,14 +134,22 @@ void* CAudioPlayer::PlayThread( void* /*dummy*/ )
 	}
 
 	getInstance()->state = CBaseDec::STOP;
+	getInstance()->m_decoding--;
 	pthread_exit(0);
 	return NULL;
 }
 
 bool CAudioPlayer::play(const CAudiofile* file, const bool highPrio)
 {
-	if (state != CBaseDec::STOP)
+	// the decoder that held up a shutdown() would hold up the stop() as well
+	if (m_shut)
+		return false;
+
+	// a thread that came to its end by itself is still to be joined
+	if (state != CBaseDec::STOP || thrPlay)
 		stop();
+	// not before the stop(), as the threads that end there may wait for this
+	std::unique_lock<std::mutex> guard(m_Audiofile.MetaData.lock);
 	getInstance()->clearFileData();
 
 	/* + transfer information from CAudiofile to member variable,
@@ -124,8 +159,20 @@ bool CAudioPlayer::play(const CAudiofile* file, const bool highPrio)
 		 playlist
 	*/
 	m_Audiofile = *file;
+	guard.unlock();
 
+	/* Counted and set to PLAY before the check, so that either this sees the
+	   shutdown() or shutdown() sees this decoder, and its request to stop is
+	   not written over. After the stop(), which can take longer than shutdown()
+	   waits. */
+	m_decoding++;
 	state = CBaseDec::PLAY;
+	if (m_shut)
+	{
+		state = CBaseDec::STOP;
+		m_decoding--;
+		return false;
+	}
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
@@ -144,6 +191,9 @@ bool CAudioPlayer::play(const CAudiofile* file, const bool highPrio)
 	if (pthread_create (&thrPlay, &attr, PlayThread, (void*)&ret) != 0 )
 	{
 		perror("audioplay: pthread_create(PlayThread)");
+		thrPlay = 0;
+		state = CBaseDec::STOP;
+		m_decoding--;
 		ret = false;
 	}
 
@@ -151,7 +201,7 @@ bool CAudioPlayer::play(const CAudiofile* file, const bool highPrio)
 	return ret;
 }
 
-CAudioPlayer::CAudioPlayer()
+CAudioPlayer::CAudioPlayer() : thrPlay(0), m_decoding(0), m_shut(false)
 {
 	init();
 }
@@ -160,7 +210,6 @@ void CAudioPlayer::init()
 {
 	CBaseDec::Init();
 	state = CBaseDec::STOP;
-	thrPlay = 0;
 	m_SecondsToSkip = 0;
 }
 
@@ -172,8 +221,9 @@ void CAudioPlayer::sc_callback(void *arg)
   const std::string artist	= isUTF8(stat->artist)	? stat->artist	: convertLatin1UTF8(stat->artist);
   const std::string title	= isUTF8(stat->title)	? stat->title	: convertLatin1UTF8(stat->title);
   const std::string station	= isUTF8(stat->station)	? stat->station	: convertLatin1UTF8(stat->station);
-  const std::string genre	= isUTF8(stat->genre)	? stat->artist	: convertLatin1UTF8(stat->genre);
+  const std::string genre	= isUTF8(stat->genre)	? stat->genre	: convertLatin1UTF8(stat->genre);
 
+  std::lock_guard<std::mutex> guard(m_Audiofile.MetaData.lock);
   if(m_Audiofile.MetaData.artist != artist)
   {
 	  m_Audiofile.MetaData.artist = artist;
@@ -194,12 +244,10 @@ void CAudioPlayer::sc_callback(void *arg)
 	  m_Audiofile.MetaData.genre = genre;
 	  changed=true;
   }
-  if(changed)
-  {
-	  m_played_time = 0;
-  }
   m_sc_buffered = stat->buffered;
-  m_Audiofile.MetaData.changed = changed;
+  // stays until hasMetaDataChanged(), as some stations say the same again before
+  if(changed)
+	  m_Audiofile.MetaData.changed = true;
   //printf("Callback %s %s %s %d\n",stat->artist, stat->title, stat->station, stat->buffered);
 }
 
@@ -213,14 +261,24 @@ void CAudioPlayer::clearFileData()
 
 CAudioMetaData CAudioPlayer::getMetaData()
 {
-	CAudioMetaData m = m_Audiofile.MetaData;
-	m_Audiofile.MetaData.changed=false;
-	return m;
+	std::lock_guard<std::mutex> guard(m_Audiofile.MetaData.lock);
+	return m_Audiofile.MetaData;
 }
 
+/* true once for each change, no matter who has read the data meanwhile */
 bool CAudioPlayer::hasMetaDataChanged()
 {
-	return m_Audiofile.MetaData.changed;
+	std::lock_guard<std::mutex> guard(m_Audiofile.MetaData.lock);
+	if (!m_Audiofile.MetaData.changed)
+		return false;
+	m_Audiofile.MetaData.changed = false;
+	return true;
+}
+
+time_t CAudioPlayer::getTimeTotal()
+{
+	std::lock_guard<std::mutex> guard(m_Audiofile.MetaData.lock);
+	return m_Audiofile.MetaData.total_time;
 }
 
 bool CAudioPlayer::readMetaData(CAudiofile* const file, const bool nice)

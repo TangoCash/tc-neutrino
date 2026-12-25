@@ -46,6 +46,8 @@ AM_CPPFLAGS = \
 	-DNI_WEB_OPENAPI_DUMP='"$(abs_builddir)/openapi.json"' \
 	@MHD_CFLAGS@ \
 	@HWLIB_CFLAGS@
+	@HWLIB_CFLAGS@ \
+	@PNG_CFLAGS@
 
 AUTOMAKE_OPTIONS = subdir-objects
 
@@ -158,7 +160,10 @@ coreapi_tests_SOURCES = \
 	coreapi/test_playback.cpp \
 	coreapi/test_result.cpp \
 	coreapi/test_editgate.cpp \
+	lib/connection/test_acceptretry.cpp \
 	lib/connection/test_basicclient.cpp \
+	lib/connection/test_basicserver.cpp \
+	lib/connection/test_basicsocket.cpp \
 	lib/libconfigfile/test_configfile.cpp \
 	lib/libnet/test_defaultroute.cpp \
 	lib/libmd5sum/test_md5.cpp \
@@ -173,6 +178,8 @@ coreapi_tests_SOURCES = \
 	zapit/test_zapitclient_getpids.cpp \
 	zapit/test_zapitclient_bouquetwrite.cpp \
 	zapit/test_zapitclient_await.cpp \
+	zapit/test_snrscale.cpp \
+	zapit/test_bouquetfreq.cpp \
 	zapit/test_livetp.cpp \
 	zapit/test_ca_pids.cpp \
 	system/test_atomicfile.cpp \
@@ -188,13 +195,18 @@ coreapi_tests_SOURCES = \
 	system/test_statfsunit.cpp \
 	system/test_tostring.cpp \
 	system/test_shellword.cpp \
+	system/test_proxyaddress.cpp \
+	system/test_stopsignal.cpp \
 	system/test_recordname.cpp \
+	driver/test_audioplay.cpp \
 	driver/test_postmsg.cpp \
 	driver/test_eventframe.cpp \
 	driver/test_tsaudiotype.cpp \
+	driver/test_eventaccept.cpp \
 	driver/test_streamformat.cpp \
 	driver/test_recordtuner.cpp \
 	driver/test_keyrepeat.cpp \
+	driver/test_picsize.cpp \
 	coreapi/test_eventbus.cpp \
 	coreapi/test_messagebridge.cpp \
 	coreapi/test_channels.cpp \
@@ -215,6 +227,7 @@ coreapi_tests_SOURCES = \
 	system/test_httptool.cpp \
 	system/test_remotetimer.cpp \
 	timerd/test_timerwake.cpp \
+	timerd/test_timerclock.cpp \
 	timerd/test_timerepg.cpp \
 	lib/timerdclient/test_timerdannounce.cpp \
 	lib/timerdclient/test_timerdclient.cpp \
@@ -249,10 +262,14 @@ coreapi_tests_SOURCES = \
 	coreapi/test_apply_osd.cpp \
 	gui/test_settingactive.cpp \
 	gui/test_settingfollow.cpp \
+	system/test_cutstring.cpp \
 	gui/test_yaftreap.cpp \
 	gui/test_ccpicturesize.cpp \
 	gui/test_opkgdeps.cpp \
+	gui/test_opkgfailure.cpp \
 	gui/test_opkgcompanions.cpp \
+	gui/test_opkgcategories.cpp \
+	gui/test_opkgsystem.cpp \
 	eitd/test_dvbstring.cpp \
 	httpd/test_server.cpp \
 	support/test_httpclient.cpp \
@@ -322,8 +339,12 @@ coreapi_tests_SOURCES = \
 # recordtuner.o is what a recording decides about the live frontend, plain code
 # over values read off the box, linked so the cases drive the object the
 # program runs.
-# rcinput.o carries the message queue under test; abstime.o is the only object it
-# needs besides the stubs in test_postmsg.cpp. commandsink_real.o comes out of the
+# audioplay.o is the thread of the audio player, with the two objects its files
+# are described by, and netfile.o opens the stations it plays;
+# test_audioplay.cpp answers for the decoders behind it.
+# rcinput.o carries the message queue under test; abstime.o and stopsignal.o,
+# which needs nothing but the C library, are the objects it needs besides the
+# stubs in test_postmsg.cpp. commandsink_real.o comes out of the
 # archive with it, which is why that adapter lives in a file of its own.
 # tsaudiotype.o reads the audio type of a recording from its frames and needs
 # nothing besides the C library.
@@ -344,10 +365,15 @@ coreapi_tests_SOURCES = \
 # decoder in SIutils.o, which needs nothing but the C library either.
 # cc_picture_size.o gives the size a picture component takes and needs
 # nothing; it is linked alone, as the components around it are not.
+# The picture loaders, bmp.o to svg.o, read a file and need nothing but the
+# library of its format; for GIF that is the one configure finds.
 # opkg_deps.o reads what opkg reports about dependencies it cannot satisfy and
 # needs nothing but the C++ library; it is linked alone as well, without the
-# package manager beside it. So is opkg_companions.o, which tells what the
-# package manager installs and removes along with a package.
+# package manager beside it. So is opkg_failure.o, which reads why opkg failed,
+# opkg_companions.o, which tells what the package manager installs and removes
+# along with a package, opkg_categories.o, which sorts its packages into
+# categories and searches them, and opkg_system.o, which knows those a box can
+# not do without.
 # helpers.o carries the spawn helper the shipped program uses, so the case that
 # pins what it does with an ampersand drives that object and not a copy. debug.o,
 # the json archive and the network library are what it needs besides;
@@ -388,10 +414,14 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/gui/widget/yaft/reap.o \
 	$(top_builddir)/src/gui/components/cc_picture_size.o \
 	$(top_builddir)/src/gui/opkg/opkg_deps.o \
+	$(top_builddir)/src/gui/opkg/opkg_failure.o \
 	$(top_builddir)/src/gui/opkg/opkg_companions.o \
+	$(top_builddir)/src/gui/opkg/opkg_categories.o \
+	$(top_builddir)/src/gui/opkg/opkg_system.o \
 	$(top_builddir)/src/eitd/edvbstring.o \
 	$(top_builddir)/src/eitd/SIutils.o \
 	$(top_builddir)/src/timerd/timerwake.o \
+	$(top_builddir)/src/timerd/timerclock.o \
 	$(top_builddir)/src/timerd/timerepg.o \
 	$(top_builddir)/src/system/debug.o \
 	$(top_builddir)/lib/jsoncpp/libjsoncpp.a \
@@ -400,10 +430,21 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/zapit/livetp.o \
 	$(top_builddir)/src/zapit/ca_pids.o \
 	$(top_builddir)/src/zapit/client/libzapitclient.a \
+	$(top_builddir)/src/driver/audioplay.o \
+	$(top_builddir)/src/driver/audiofile.o \
+	$(top_builddir)/src/driver/audiometadata.o \
+	$(top_builddir)/src/driver/netfile.o \
 	$(top_builddir)/src/driver/rcinput.o \
 	$(top_builddir)/src/driver/abstime.o \
 	$(top_builddir)/src/driver/tsaudiotype.o \
+	$(top_builddir)/src/system/stopsignal.o \
 	$(top_builddir)/src/driver/recordtuner.o \
+	$(top_builddir)/src/driver/pictureviewer/bmp.o \
+	$(top_builddir)/src/driver/pictureviewer/crw.o \
+	$(top_builddir)/src/driver/pictureviewer/gif.o \
+	$(top_builddir)/src/driver/pictureviewer/jpeg.o \
+	$(top_builddir)/src/driver/pictureviewer/png.o \
+	$(top_builddir)/src/driver/pictureviewer/svg.o \
 	$(top_builddir)/lib/libmd5sum/libmd5sum.a \
 	$(top_builddir)/lib/libconfigfile/libconfigfile.a \
 	$(top_builddir)/lib/timerdclient/libtimerdclient.a \
@@ -414,6 +455,8 @@ coreapi_tests_LDADD = \
 	@MHD_LIBS@ \
 	$(PUGIXML_LIBS) \
 	-lcrypto \
+	@PNG_LIBS@ \
+	@TEST_GIF_LIBS@ \
 	-ljpeg \
 	-lz \
 	-lutil \
@@ -445,7 +488,7 @@ whole.log: $(PART_TESTS:.part=.log)
 $(PART_TESTS) whole.merge:
 	@: > $@
 
-EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/phaseenv.h support/phasefakes.h support/phaseseams.inc support/fakevideo.h support/fakeaudio.h support/fakececlink.h scan/apply-phase-seams.txt support/conditions.h support/rcfixture.h support/counts.h support/answers.h support/counts.txt support/counts-mcp.txt support/part-seconds.txt support/httpclient.h support/fakemisc.h support/fakesectionsd.h support/fakerc.h support/fakelocalization.h support/applytest.h support/fakeci.h support/fakeservices.h support/fakeupdate.h support/fakeplugins.h support/fakeweather.h support/fakelcd4l.h support/fakevfd.h support/fakeglcd.h support/fakeosd.h support/boundedrows.h support/fakerecordconfig.h support/fakehdd.h support/fakewebchannels.h \
+EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/nofreefile.h support/phaseenv.h support/phasefakes.h support/phaseseams.inc support/fakevideo.h support/fakeaudio.h support/fakececlink.h scan/apply-phase-seams.txt support/conditions.h support/rcfixture.h support/counts.h support/answers.h support/counts.txt support/counts-mcp.txt support/part-seconds.txt support/httpclient.h support/fakemisc.h support/fakesectionsd.h support/fakerc.h support/fakelocalization.h support/applytest.h support/fakeci.h support/fakeservices.h support/fakeupdate.h support/fakeplugins.h support/fakeweather.h support/fakelcd4l.h support/fakevfd.h support/fakeglcd.h support/fakeosd.h support/boundedrows.h support/fakerecordconfig.h support/fakehdd.h support/fakewebchannels.h \
 	scan/extract-enum.sh support/merge-counts.sh \
 	scan/check-hook.sh scan/check-fieldtypes.sh \
 	scan/check-hardware.sh scan/pastes.awk scan/fixtures/pastes scan/check-cecmodes.sh scan/check-denominator.sh \
@@ -515,6 +558,9 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/pha
 	scan/fixtures/unbusy-menu-exec-oneline.cpp scan/fixtures/busy-menu-exec-oneline.cpp \
 	scan/fixtures/unbusy-menu-exec-dot.cpp scan/fixtures/unbusy-menu-exec-bare.cpp \
 	scan/fixtures/unbusy-menu-exec-space.cpp \
+	scan/check-signal-share.sh \
+	scan/check-stop-signal.sh \
+	scan/check-timerd-clock.sh \
 	scan/strip-comments.awk scan/blank-if0.awk scan/bounds.awk scan/pairs.awk scan/fields.awk \
 	scan/keyvals.awk scan/choices.awk scan/enums.awk scan/labels.awk \
 	scan/settingstext.awk scan/addsetting.awk scan/rows.awk scan/fixtures/addsetting.cpp scan/fixtures/addsetting-array.cpp scan/fixtures/display/display.cpp \
@@ -954,6 +1000,9 @@ scan-locale-work:
 	@$(SHELL) $(srcdir)/scan/check-locale-work.sh $(top_srcdir)
 
 scan-button-label-defaults:
+	@$(SHELL) $(srcdir)/scan/check-signal-share.sh $(top_srcdir)
+	@$(SHELL) $(srcdir)/scan/check-stop-signal.sh $(top_srcdir)
+	@$(SHELL) $(srcdir)/scan/check-timerd-clock.sh $(top_srcdir)
 	@$(SHELL) $(srcdir)/scan/check-button-label-defaults.sh $(top_srcdir)
 
 scan-timerd-response-zeroed:

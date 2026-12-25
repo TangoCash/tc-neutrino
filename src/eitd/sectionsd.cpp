@@ -1620,6 +1620,7 @@ void CTimeThread::run()
 
 	time_t dvb_time = 0;
 	bool retry = false; /* if time seems fishy, set to true and try again */
+	int told = 0; /* why the time is not set, as it was put into the log last */
 	debug(DEBUG_ERROR, "%s::run:: starting, pid %d (%lu)", name.c_str(), getpid(), pthread_self());
 	const std::string tn = ("sd:" + name).c_str();
 	set_threadname(tn.c_str());
@@ -1649,6 +1650,7 @@ void CTimeThread::run()
 				break;
 		}
 		bool success = false;
+		bool no_demux = false;
 		time_ntp = false;
 		dvb_time = 0;
 		timediff = 0;
@@ -1658,7 +1660,7 @@ void CTimeThread::run()
 			success = true;
 		} else if (dvb_time_update) {
 			if (!isOpen()) {
-				debug(DEBUG_ERROR, "%s: demux not open, skip DVB time", name.c_str());
+				no_demux = true;
 			} else {
 				if(!first_time)
 					change(1);
@@ -1729,8 +1731,16 @@ void CTimeThread::run()
 						time_ntp ? "NTP" : first_time ? "DVB (TDT)" : "DVB (TOT)", sleep_time);
 			}
 			first_time = false;
+			told = 0;
 		} else {
-			debug(DEBUG_ERROR, "%s: Time set FAILED (enabled: ntp %d dvb %d)", name.c_str(), ntpenable, dvb_time_update);
+			/* once for each reason: without a tuner the tries go on for ever */
+			const int why = 1 | (ntpenable ? 2 : 0) | (dvb_time_update ? 4 : 0) | (no_demux ? 8 : 0);
+			if (why != told) {
+				if (no_demux)
+					debug(DEBUG_ERROR, "%s: demux not open, skip DVB time", name.c_str());
+				debug(DEBUG_ERROR, "%s: Time set FAILED (enabled: ntp %d dvb %d)", name.c_str(), ntpenable, dvb_time_update);
+			}
+			told = why;
 			if(!timeset && first_time)
 				sleep_time = 1;
 		}
@@ -1746,7 +1756,7 @@ void CTimeThread::run()
 /* sleep for sleep_time seconds, forever if sleep_time = 0 */
 int CSectionThread::Sleep()
 {
-	int rs;
+	int rs = 0;
 	struct timespec abs_wait;
 	struct timeval now;
 
@@ -1758,13 +1768,17 @@ int CSectionThread::Sleep()
 	debug(DEBUG_INFO, "%s: going to sleep for %d seconds...", name.c_str(), sleep_time);
 	pthread_mutex_lock(&start_stop_mutex);
 
-	beforeWait();
-	if (sleep_time)
-		rs = pthread_cond_timedwait( &change_cond, &start_stop_mutex, &abs_wait );
-	else
-		rs = pthread_cond_wait(&change_cond, &start_stop_mutex);
+	/* StopRun() clears running under this lock and Stop() signals once: a
+	   thread that got here later than that would sleep through its end */
+	if (running) {
+		beforeWait();
+		if (sleep_time)
+			rs = pthread_cond_timedwait( &change_cond, &start_stop_mutex, &abs_wait );
+		else
+			rs = pthread_cond_wait(&change_cond, &start_stop_mutex);
 
-	afterWait();
+		afterWait();
+	}
 
 	pthread_mutex_unlock( &start_stop_mutex );
 	return rs;
@@ -2303,10 +2317,12 @@ static void print_meminfo(void)
 static void *houseKeepingThread(void *)
 {
 	int count = 0, scount = 0, ecount = 0, xcount = 0;
+	/* only the sleep below may be cut short: cancelled at work, this thread
+	   would leave a lock behind that the others wait for */
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, 0);
 	set_threadname("sd:housekeeping");
 
 	debug(DEBUG_INFO, "housekeeping-thread started.");
-	pthread_setcanceltype (PTHREAD_CANCEL_ASYNCHRONOUS, 0);
 
 	while (!sectionsd_stop)
 	{
@@ -2319,7 +2335,9 @@ static void *houseKeepingThread(void *)
 		int i = HOUSEKEEPING_SLEEP;
 
 		while (i > 0 && !sectionsd_stop) {
+			pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, 0);
 			sleep(1);
+			pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, 0);
 			i--;
 		}
 		if (sectionsd_stop)

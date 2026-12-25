@@ -187,6 +187,7 @@ int CSettingsManager::backup()
 			return res;
 	}
 
+	bool saved = false;
 	struct statfs s;
 	int ret = ::statfs(dir.c_str(), &s);
 	if (ret == 0 && s.f_type != 0x72b6L) /*jffs2*/
@@ -197,12 +198,16 @@ int CSettingsManager::backup()
 		std::string backup_sh = find_executable("backup.sh");
 		std::string fname = "settings_" + getBackupSuffix(); // file ending is set by backup script;
 		dprintf(DEBUG_NORMAL, "[CSettingsManager]\t[%s - %d] executing [%s %s]\n", __func__, __LINE__, backup_sh.c_str(), dir.c_str());
-		my_system(3, backup_sh.c_str(), dir.c_str(), fname.c_str());
+		saved = !backup_sh.empty() &&
+			my_system(3, backup_sh.c_str(), dir.c_str(), fname.c_str()) == 0;
+		// half an archive is no backup
+		if (!saved && !backup_sh.empty())
+			unlink((dir + "/" + fname + ".tar.gz").c_str());
 
 		hintBox->hide();
 		delete hintBox;
 	}
-	else
+	if (!saved)
 		ShowMsg(LOCALE_MESSAGEBOX_ERROR, g_Locale->getText(LOCALE_SETTINGS_BACKUP_FAILED),CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_ERROR);
 
 	return res;
@@ -249,6 +254,17 @@ int CSettingsManager::exec(CMenuTarget* parent, const std::string &actionKey)
 	if (actionKey == "restore")
 		return restore();
 
+	/* The parental PIN first, unless PINs are never asked: the menu resets the
+	   settings, loads and restores them, and each of these can take the lock
+	   off. A new box never asks, so its setup wizard passes here; the wizard
+	   also opens on one set up long ago whose language file is gone. */
+	if (g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_NEVER)
+	{
+		const int pin = askParentalPin(LOCALE_PARENTALLOCK_SETTINGS_PIN_HINT);
+		if (pin != menu_return::RETURN_NONE)
+			return pin;
+	}
+
 	res = is_wizard ? showMenu_wizard() : showMenu();
 
 	return res;
@@ -270,7 +286,7 @@ int CSettingsManager::showMenu_wizard()
 	mset->addItem(mf);
 
 	mf = new CMenuForwarder(LOCALE_SETTINGS_RESTORE, true, NULL, this, "restore", CRCInput::RC_green);
-	mf->setHint(NEUTRINO_ICON_HINT_BACKUP, LOCALE_MENU_HINT_BACKUP);
+	mf->setHint(NEUTRINO_ICON_HINT_RESTORE, LOCALE_MENU_HINT_RESTORE);
 	mset->addItem(mf);
 
 	int res = mset->exec(NULL, "");

@@ -2501,22 +2501,22 @@ opkg.button.uninstall Odstrániť balíček
 opkg.button.update.check Kontrola aktualizácie
 opkg.enter.feed.address Vložte prosím adresu serveru, lokálneho alebo zdieľaného priečinka!
 opkg.enter.feed.address.example Príklad: http://pkg.nevis.neutrino-hd.com
-opkg.failure.install Chyba inštalácie (%d)
-opkg.failure.update Chyba aktualizácie (%d)
-opkg.failure.upgrade Chyba aktualizovania (%d)
+opkg.failure.install Chyba inštalácie
+opkg.failure.update Chyba aktualizácie
+opkg.failure.upgrade Chyba aktualizovania
 opkg.feed.addresses Adresy zdrojov
 opkg.install.local.package Inštalácia lokálneho balíčku
 opkg.messagebox.please.wait Prosím čakajte... !
 opkg.messagebox.reinstall Preinštalovať %s?
 opkg.messagebox.remove Odstrániť %s?
-opkg.messagebox.size.error Pre tento balíček nie je dostatok pamäte!
+opkg.messagebox.size.error Nedostatok voľného miesta v úložisku. Uvoľnite miesto a skúste to znova.
 opkg.messagebox.updates.available Dostupné aktualizácie!
 opkg.separator.packages.available Dostupné balíčky
 opkg.separator.packages.available.plugins Dostupné doplnky
 opkg.separator.packages.installed Nainštalované
 opkg.separator.packages.installed.plugins Nainštalované doplnky
 opkg.separator.upgrades.available Aktualizácie
-opkg.success.install Inštalácia dokončená!\n Je vyžadovaný reštart Neutrina. Reštartovať teraz?
+opkg.success.install Je vyžadovaný reštart Neutrina. Reštartovať teraz?
 opkg.title Správa balíčkov
 opkg.title.expert.mode Správa balíčkov - Expertný režim
 opkg.update.check Kontrola aktualizácií...

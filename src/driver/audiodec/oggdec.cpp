@@ -50,6 +50,13 @@ extern cAudio * audioDecoder;
 // nr of msecs to play in ff/rev mode
 #define MSECS_TO_PLAY 200
 
+// libvorbisidec counts the time in msecs, libvorbisfile in seconds
+#ifdef USE_TREMOR
+#define MSECS_TO_OV_TIME(x) (x)
+#else
+#define MSECS_TO_OV_TIME(x) ((x) / 1000.0)
+#endif
+
 /* at first, define our own callback functions used in */
 /* tremor to access the data. These functions are simple mappers */
 size_t ogg_read(void *buf, size_t size, size_t nmemb, void *data)
@@ -75,7 +82,7 @@ long ogg_tell(void *data)
 #define PCMBUFFER 4096 //4096 max for libtremor
 #define MAX_OUTPUT_SAMPLES 2048 /* AVIA_GT_PCM_MAX_SAMPLES-1 */
 
-CBaseDec::RetCode COggDec::Decoder(FILE *in, const int OutputFd, State* const state, CAudioMetaData* meta_data, time_t* const time_played, unsigned int* const secondsToSkip)
+CBaseDec::RetCode COggDec::Decoder(FILE *in, const int OutputFd, SharedState* const state, CAudioMetaData* meta_data, time_t* const time_played, unsigned int* const secondsToSkip)
 {
   OggVorbis_File vf;
   int bitstream, rval;
@@ -160,31 +167,31 @@ CBaseDec::RetCode COggDec::Decoder(FILE *in, const int OutputFd, State* const st
 //printf("Ogg: read buf 0x%x size %d / %d done %d\n", mPcmSlots[mWriteSlot]+bytes, rval, mSlotSize, bytes);
 	  } while (rval > 0 && bytes !=mSlotSize);
 //printf("\n");
-	  int actMSecsToSkip = (*secondsToSkip != 0) ? *secondsToSkip * 1000 : MSECS_TO_SKIP;
+	  // read ahead of the direction, which the player sets after them
+	  const unsigned int secs = *secondsToSkip;
+	  int actMSecsToSkip = (secs != 0) ? secs * 1000 : MSECS_TO_SKIP;
 	  if((*state==FF || *state==REV) && mSeekable )
 	  {
-		  if((std::abs((long int)( mSlotTime[mWriteSlot]-jumptime))) > MSECS_TO_PLAY)
+		  // a jump does not wait until the piece between two steps of a scan is played
+		  if(secs != 0 || (std::abs((long int)( mSlotTime[mWriteSlot]-jumptime))) > MSECS_TO_PLAY)
 		  {
 			  if(*state==FF)
-			  {
-				  ov_time_seek_page(&vf, mSlotTime[mWriteSlot] + actMSecsToSkip);
 				  jumptime=mSlotTime[mWriteSlot]+actMSecsToSkip;
-			  }
+			  else if(mSlotTime[mWriteSlot] >= actMSecsToSkip)
+				  jumptime=mSlotTime[mWriteSlot]-actMSecsToSkip;
 			  else
 			  {
-				  if(mSlotTime[mWriteSlot] < actMSecsToSkip)
-				  {
-					  ov_time_seek(&vf, 0);
-					  *state=PLAY;
-				  }
-				  else
-				  {
-					  ov_time_seek_page(&vf, mSlotTime[mWriteSlot] - actMSecsToSkip);
-					  jumptime=mSlotTime[mWriteSlot]-actMSecsToSkip;
-				  }
+				  jumptime=0;
+				  *state=PLAY;
 			  }
+			  // a step of a scan may end at any page, which is quicker, a jump may not
+			  const int result = (secs != 0) ? ov_time_seek(&vf, MSECS_TO_OV_TIME(jumptime))
+				  : ov_time_seek_page(&vf, MSECS_TO_OV_TIME(jumptime));
+			  // there is something to read again, even if the end was reached
+			  if(result == 0)
+				  rval = 1;
 		  }
-		  if (*secondsToSkip != 0) {
+		  if (secs != 0) {
 			  *state=PLAY;
 		  }
 	  }
@@ -262,33 +269,14 @@ COggDec* COggDec::getInstance()
 void COggDec::ParseUserComments(vorbis_comment* vc, CAudioMetaData* m)
 {
 	for(int i=0; i < vc->comments ; i++)
-	{
-		char* search;
-		if((search=strstr(vc->user_comments[i],"Artist"))!=NULL ||
-		   (search=strstr(vc->user_comments[i],"ARTIST"))!=NULL)
-			m->artist = search+7;
-		else if((search=strstr(vc->user_comments[i],"Album"))!=NULL ||
-		        (search=strstr(vc->user_comments[i],"ALBUM"))!=NULL)
-			m->album = search+6;
-		else if((search=strstr(vc->user_comments[i],"Title"))!=NULL ||
-		        (search=strstr(vc->user_comments[i],"TITLE"))!=NULL)
-			m->title = search+6;
-		else if((search=strstr(vc->user_comments[i],"Genre"))!=NULL ||
-		        (search=strstr(vc->user_comments[i],"GENRE"))!=NULL)
-			m->genre = search+6;
-		else if((search=strstr(vc->user_comments[i],"Date"))!=NULL ||
-		        (search=strstr(vc->user_comments[i],"DATE"))!=NULL)
-			m->date = search+5;
-		else if((search=strstr(vc->user_comments[i],"TrackNumber"))!=NULL ||
-		        (search=strstr(vc->user_comments[i],"TRACKNUMBER"))!=NULL)
-			m->track = search+12;
-	}
+		m->setComment(vc->user_comments[i]);
 }
 
 
 void COggDec::SetMetaData(OggVorbis_File* vf, CAudioMetaData* m)
 {
 	/* Set Metadata */
+	std::lock_guard<std::mutex> guard(m->lock);
 	m->type = CAudioMetaData::OGG;
 	m->bitrate = ov_info(vf,0)->bitrate_nominal;
 	m->samplerate = ov_info(vf,0)->rate;

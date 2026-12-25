@@ -2,6 +2,7 @@
 #include <global.h>
 #include <neutrino.h>
 #include "pictureviewer.h"
+#include "picsize.h"
 #include <gui/movieplayer.h>
 #include <eitd/sectionsd.h>
 #include <zapit/getservices.h>
@@ -16,7 +17,6 @@
 #include <curl/curl.h>
 #include <errno.h>
 #include <cs_api.h>
-#include <sys/sysinfo.h>
 
 #ifdef FBV_SUPPORT_GIF
 extern int fh_gif_getsize (const char *, int *, int *, int, int);
@@ -47,7 +47,7 @@ extern int fh_crw_id (const char *);
 #ifdef FBV_SUPPORT_SVG
 extern int fh_svg_getsize (const char *, int *, int *, int, int);
 extern int fh_svg_load (const char *, unsigned char **, int *, int *);
-extern int svg_load_resize(const char *name, unsigned char **buffer, int* ox, int* oy, int dx, int dy);
+extern int svg_load_ext (const char * name, unsigned char ** buffer, int * xp, int * yp, int * bpp);
 extern int fh_svg_id (const char *);
 #endif
 #ifdef FBV_SUPPORT_WEBP
@@ -56,7 +56,6 @@ extern int fh_webp_load (const char *, unsigned char **, int *, int *);
 extern int webp_load_ext (const char * name, unsigned char ** buffer, int * xp, int * yp, int * bpp);
 extern int fh_webp_id (const char *);
 #endif
-double CPictureViewer::m_aspect_ratio_correction;
 
 void CPictureViewer::add_format (int (*picsize) (const char *, int *, int *, int, int), int (*picread) (const char *, unsigned char **, int *, int *), int (*id) (const char *))
 {
@@ -136,9 +135,15 @@ CPictureViewer::CFormathandler * CPictureViewer::fh_getsize (const char *name, i
 	CFormathandler *fh;
 	for (fh = fh_root; fh != NULL; fh = fh->next) {
 		if (fh->id_pic (name))
-			if (fh->get_size (name, x, y, width_wanted, height_wanted) == FH_ERROR_OK)
-				return (fh);
+			if (fh->get_size (name, x, y, width_wanted, height_wanted) == FH_ERROR_OK) {
+				/* the callers make the buffer for this size */
+				if (picSizeOk(*x, *y))
+					return (fh);
+				dprintf(DEBUG_NORMAL,  "[CPictureViewer] [%s - %d] %s: no size to decode: %d x %d\n", __func__, __LINE__, name, *x, *y);
+				break;
+			}
 	}
+	*x = *y = 0;
 	return (NULL);
 }
 std::string CPictureViewer::DownloadImage(std::string url)
@@ -210,9 +215,14 @@ bool CPictureViewer::DecodeImage (const std::string & _name, bool showBusySign, 
 			free (m_NextPic_Buffer);
 			m_NextPic_Buffer = NULL;
 		}
-		size_t bufsize = x * y * 3;
+		size_t bufsize = (size_t) x * y * 3;
 		size_t resizeBuf = (m_endx - m_startx) * (m_endy - m_starty)*3;
-		if (!checkfreemem(bufsize + resizeBuf)){
+		size_t loaderBuf = 0;
+#ifdef FBV_SUPPORT_SVG
+		if (fh->get_pic == fh_svg_load) // draws in four bytes a pixel first
+			loaderBuf = (size_t) x * y * 4;
+#endif
+		if (!checkfreemem(bufsize + std::max(resizeBuf, loaderBuf))){
 			return false;
 		}
 		m_NextPic_Buffer = (unsigned char *) malloc (bufsize);
@@ -231,9 +241,12 @@ bool CPictureViewer::DecodeImage (const std::string & _name, bool showBusySign, 
 					imx = (int) ((1.0 / m_aspect_ratio_correction) * x * (m_endy - m_starty) / y);
 					imy = (m_endy - m_starty);
 				}
-				m_NextPic_Buffer = Resize(m_NextPic_Buffer, x, y, imx, imy, m_scaling);
-				x = imx;
-				y = imy;
+				unsigned char *scaled = Resize(m_NextPic_Buffer, x, y, imx, imy, m_scaling);
+				if (scaled != m_NextPic_Buffer) {
+					m_NextPic_Buffer = scaled;
+					x = imx;
+					y = imy;
+				}
 			}
 			m_NextPic_X = x;
 			m_NextPic_Y = y;
@@ -291,7 +304,8 @@ bool CPictureViewer::DecodeImage (const std::string & _name, bool showBusySign, 
 	m_NextPic_Name = name;
 	if (url)
 		unlink(name.c_str());
-	hideBusy ();
+	if (showBusySign)
+		hideBusy ();
 	//   dbout("DecodeImage }\n"); 
 	return (m_NextPic_Buffer != NULL);
 }
@@ -346,6 +360,8 @@ bool CPictureViewer::DisplayNextImage ()
 void CPictureViewer::Zoom (float factor)
 {
 	//  dbout("Zoom %f\n",factor);
+	if (m_CurrentPic_Buffer == NULL)
+		return;
 	showBusy (m_startx + 3, m_starty + 3, 10, 0xff, 0xff, 00);
 
 	int oldx = m_CurrentPic_X;
@@ -389,6 +405,8 @@ void CPictureViewer::Move (int dx, int dy)
 	int xs, ys;
 
 	//  dbout("Move %d %d\n",dx,dy);
+	if (m_CurrentPic_Buffer == NULL)
+		return;
 	showBusy (m_startx + 3, m_starty + 3, 10, 0x00, 0xff, 00);
 
 	xs = CFrameBuffer::getInstance()->getScreenWidth(true);
@@ -885,15 +903,13 @@ bool CPictureViewer::DisplayImage(const std::string & name, int posx, int posy, 
 	/* TODO: cache or check for same */
 	fb_pixel_t * data = getImage(name, width, height);
 
-	if (data){
-		if (transp > CFrameBuffer::TM_EMPTY)
-			frameBuffer->SetTransparentDefault();
+	if (transp > CFrameBuffer::TM_EMPTY)
+		frameBuffer->SetTransparentDefault();
 
-		if(data) {
-			frameBuffer->blit2FB(data, width, height, posx, posy);
-			cs_free_uncached(data);
-			return true;
-		}
+	if (data){
+		frameBuffer->blit2FB(data, width, height, posx, posy);
+		cs_free_uncached(data);
+		return true;
 	}
 	return false;
 }
@@ -947,7 +963,16 @@ fb_pixel_t * CPictureViewer::int_getImage(const std::string & name, int *width, 
 		return NULL;
 	}
 
-	size_t bufsize = x * y * 4;
+#ifdef FBV_SUPPORT_SVG
+	// drawn in the size asked for instead of scaled to it
+	if (GetImage && fh && fh->get_pic == fh_svg_load && picSizeOk(*width, *height))
+	{
+		x = *width;
+		y = *height;
+	}
+#endif
+
+	size_t bufsize = (size_t) x * y * 4;
 	if (!checkfreemem(bufsize))
 		return NULL;
 
@@ -959,28 +984,24 @@ fb_pixel_t * CPictureViewer::int_getImage(const std::string & name, int *width, 
 			dprintf(DEBUG_NORMAL,  "[CPictureViewer] [%s - %d] mode %s: Error: malloc\n", __func__, __LINE__, mode_str.c_str());
 			return NULL;
 		}
-		/* set when the WebP decoder took the file, whatever its name */
-		bool webp = false;
+		/* the handler fh_getsize() chose for the size decides, not the name;
+		   these three give RGBA where the picture has alpha */
 #ifdef FBV_SUPPORT_WEBP
-		/* known by its content, whatever the name: RGBA where it has alpha;
-		   the handler fh_getsize() chose for the size decides, ahead of the
-		   PNG check by name, which would decode into the same buffer */
-		if (fh->get_pic == fh_webp_load) {
-			webp = true;
+		if (fh->get_pic == fh_webp_load)
 			load_ret = webp_load_ext(name.c_str(), &buffer, &x, &y, &bpp);
-		}
+		else
+#endif
+#ifdef FBV_SUPPORT_SVG
+		if (fh->get_pic == fh_svg_load)
+			load_ret = svg_load_ext(name.c_str(), &buffer, &x, &y, &bpp);
 		else
 #endif
 #ifdef FBV_SUPPORT_PNG
-		if ((name.find(".png") == (name.length() - 4)) && (fh_png_id(name.c_str())))
+		if (fh->get_pic == fh_png_load)
 			load_ret = png_load_ext(name.c_str(), &buffer, &x, &y, &bpp);
 		else
 #endif
 			load_ret = fh->get_pic(name.c_str (), &buffer, &x, &y);
-#ifdef FBV_SUPPORT_SVG
-		if (!webp && name.find(".svg") == (name.length() - 4))
-			bpp = 4;
-#endif
 		dprintf(DEBUG_INFO,  "[CPictureViewer] [%s - %d] load_result: %d \n", __func__, __LINE__, load_ret);
 
 		if (load_ret == FH_ERROR_OK)
@@ -997,19 +1018,18 @@ fb_pixel_t * CPictureViewer::int_getImage(const std::string & name, int *width, 
 			if ((GetImage) && (x != *width || y != *height))
 			{
 				dprintf(DEBUG_INFO,  "[CPictureViewer] [%s - %d] resize  %s to %d x %d \n", __func__, __LINE__, name.c_str(), *width, *height);
+				unsigned char *scaled;
 				if (bpp == 4)
-#ifdef FBV_SUPPORT_SVG
-					if (!webp && name.find(".svg") == (name.length() - 4))
-					{
-						svg_load_resize(name.c_str(), &buffer, &x, &y, *width, *height);
-						if (x != *width || y != *height)
-							buffer = ResizeA(buffer, x, y, *width, *height);
-					}
-					else
-#endif
-					buffer = ResizeA(buffer, x, y, *width, *height);
+					scaled = ResizeA(buffer, x, y, *width, *height);
 				else
-					buffer = Resize(buffer, x, y, *width, *height, PICVIEWER_SCALING_COLOR);
+					scaled = Resize(buffer, x, y, *width, *height, PICVIEWER_SCALING_COLOR);
+				// the callers draw *width x *height pixels
+				if (scaled == buffer)
+				{
+					free(buffer);
+					return NULL;
+				}
+				buffer = scaled;
 				x = *width;
 				y = *height;
 			}
@@ -1045,13 +1065,11 @@ fb_pixel_t * CPictureViewer::getIcon(const std::string & name, int *width, int *
 unsigned char * CPictureViewer::int_Resize(unsigned char *orgin, int ox, int oy, int dx, int dy, ScalingMode type, unsigned char * dst, bool alpha)
 {
 	unsigned char * cr;
+	if (!picSizeOk(dx, dy))
+		return orgin;
 	if(dst == NULL)
 	{
-		int ai = ((alpha) ? 4 : 3);
-		if (dy <= 1 || dx <= 1 || (dx *ai > INT_MAX / dy))
-			return orgin;
-
-		size_t bufsize = dx * dy * ai;
+		size_t bufsize = (size_t) dx * dy * ((alpha) ? 4 : 3);
 		if (!checkfreemem(bufsize)){
 			return orgin;
 		}
@@ -1072,10 +1090,10 @@ unsigned char * CPictureViewer::int_Resize(unsigned char *orgin, int ox, int oy,
 
 		for(j=0;j<dy;j++,l+=dx*3)
 		{
-			p=orgin+(j*oy/dy*ox*3);
+			p=orgin+(picScaled(j, oy, dy)*ox*3);
 			for(i=0,k=0;i<dx;i++,k+=3)
 			{
-				ip=i*ox/dx*3;
+				ip=picScaled(i, ox, dx)*3;
 				memmove(l+k, p+ip, 3);
 			}
 		}
@@ -1083,17 +1101,19 @@ unsigned char * CPictureViewer::int_Resize(unsigned char *orgin, int ox, int oy,
 	{
 		unsigned char *p,*q;
 		int i,j,k,l,ya,yb;
-		int sq,r,g,b,a;
+		const int step = picLineStep(ox, oy, dx, dy, alpha ? 255 * 255 : 255);
+		int sq;
+		unsigned r,g,b,a;
 
 		p=cr;
 
 		int xa_v[dx];
 		for(i=0;i<dx;i++)
-			xa_v[i] = i*ox/dx;
+			xa_v[i] = picScaled(i, ox, dx);
 		int xb_v[dx+1];
 		for(i=0;i<dx;i++)
 		{
-			xb_v[i]= (i+1)*ox/dx;
+			xb_v[i]= picScaled(i+1, ox, dx);
 			if(xb_v[i]>=ox)
 				xb_v[i]=ox-1;
 		}
@@ -1102,22 +1122,24 @@ unsigned char * CPictureViewer::int_Resize(unsigned char *orgin, int ox, int oy,
 		{
 			for(j=0;j<dy;j++)
 			{
-				ya= j*oy/dy;
-				yb= (j+1)*oy/dy; if(yb>=oy) yb=oy-1;
+				ya= picScaled(j, oy, dy);
+				yb= picScaled(j+1, oy, dy); if(yb>=oy) yb=oy-1;
 				for(i=0;i<dx;i++,p+=4)
 				{
-					for(l=ya,r=0,g=0,b=0,a=0,sq=0;l<=yb;l++)
+					for(l=ya,r=0,g=0,b=0,a=0,sq=0;l<=yb;l+=step)
 					{
 						q=orgin+((l*ox+xa_v[i])*4);
 						for(k=xa_v[i];k<=xb_v[i];k++,q+=4,sq++)
 						{
-							r+=q[0]; g+=q[1]; b+=q[2]; a+=q[3];
+							// a color counts as much as its pixel covers
+							r+=q[0]*q[3]; g+=q[1]*q[3]; b+=q[2]*q[3]; a+=q[3];
 						}
 					}
 					int sq_tmp = sq ? sq : 1;//avoid division by zero
-					p[0]= uint8_t(r/sq_tmp);
-					p[1]= uint8_t(g/sq_tmp);
-					p[2]= uint8_t(b/sq_tmp);
+					unsigned a_tmp = a ? a : 1;
+					p[0]= uint8_t(r/a_tmp);
+					p[1]= uint8_t(g/a_tmp);
+					p[2]= uint8_t(b/a_tmp);
 					p[3]= uint8_t(a/sq_tmp);
 				}
 			}
@@ -1125,11 +1147,11 @@ unsigned char * CPictureViewer::int_Resize(unsigned char *orgin, int ox, int oy,
 		{
 			for(j=0;j<dy;j++)
 			{
-				ya= j*oy/dy;
-				yb= (j+1)*oy/dy; if(yb>=oy) yb=oy-1;
+				ya= picScaled(j, oy, dy);
+				yb= picScaled(j+1, oy, dy); if(yb>=oy) yb=oy-1;
 				for(i=0;i<dx;i++,p+=3)
 				{
-					for(l=ya,r=0,g=0,b=0,sq=0;l<=yb;l++)
+					for(l=ya,r=0,g=0,b=0,sq=0;l<=yb;l+=step)
 					{
 						q=orgin+((l*ox+xa_v[i])*3);
 						for(k=xa_v[i];k<=xb_v[i];k++,q+=3,sq++)
@@ -1160,37 +1182,11 @@ unsigned char * CPictureViewer::ResizeA(unsigned char *orgin, int ox, int oy, in
 	return int_Resize(orgin, ox, oy, dx, dy, PICVIEWER_SCALING_COLOR, NULL, true);
 }
 
-static size_t getCachedMemSize(void)
-{
-	FILE *procmeminfo = fopen("/proc/meminfo", "r");
-	size_t cached = 0;
-	if (procmeminfo) {
-		char buf[80] = {0}, a[80] = {0};
-		size_t v = 0;
-		while (fgets(buf, sizeof(buf), procmeminfo)) {
-			char unit[10];
-			*unit = 0;
-			if ((sscanf(buf, "%[^:]: %zu %s", a, &v, unit) == 3) || (sscanf(buf, "%[^:]: %zu", a, &v) == 2)) {
-				if (*unit == 'k')
-					v <<= 10;
-				if (!strcasecmp(a, "Cached")){
-					cached = v;
-					break;
-				}
-			}
-		}
-		fclose(procmeminfo);
-	}
-	return cached;
-}
-
 bool CPictureViewer::checkfreemem(size_t bufsize)
 {
-	struct sysinfo info;
-	sysinfo( &info );
-	size_t cached = getCachedMemSize();
-	if(bufsize + sysconf(_SC_PAGESIZE) > (size_t)info.freeram + (size_t)info.freeswap + (size_t)info.bufferram + cached){
-		dprintf(DEBUG_NORMAL,  "[CPictureViewer] [%s - %d] Error: Out of memory: need %zu > free %zu\n", __func__, __LINE__,bufsize,(size_t)info.freeram + (size_t)info.freeswap + (size_t)info.bufferram + cached);
+	const size_t left = picFreeMemory();
+	if(bufsize + sysconf(_SC_PAGESIZE) > left){
+		dprintf(DEBUG_NORMAL,  "[CPictureViewer] [%s - %d] Error: Out of memory: need %zu > free %zu\n", __func__, __LINE__,bufsize,left);
 		return false;
 	}
 	return true;

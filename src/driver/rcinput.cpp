@@ -31,6 +31,7 @@
 #include <driver/rcinput.h>
 #include <driver/abstime.h>
 #include <system/helpers.h>
+#include <system/stopsignal.h>
 
 #include <stdio.h>
 #include <stdint.h>
@@ -55,6 +56,9 @@
 
 #include <dirent.h>
 
+#include <algorithm>
+
+#include <connection/acceptretry.h>
 #include <eventserver.h>
 
 #include <global.h>
@@ -187,6 +191,8 @@ void setEventNodeForTest(const char *path)
 CRCInput::CRCInput()
 {
 	timerid= 1;
+	tick_fn = NULL;
+	tick_interval = tick_due = 0;
 	repeatkeys = NULL;
 	longPressAny = false;
 	release_events = false;
@@ -245,6 +251,12 @@ CRCInput::CRCInput()
 		perror("[neutrino] listen failed...\n");
 		exit( -1 );
 	}
+
+	/* An event wakes every thread that waits for a message, and one of them
+	   takes it. The others go back to their wait: a blocking accept() would
+	   hold them until the next event comes. */
+	fcntl(fd_event, F_SETFL, O_NONBLOCK);
+
 	repeat_block = repeat_block_generic = 0;
 	repeat_start_ms = repeat_period_ms = 0;
 	repeat_given = false;
@@ -631,6 +643,14 @@ void CRCInput::killTimer(uint32_t &id)
 	timer_mutex.unlock();
 }
 
+void CRCInput::setTick(void (*fn)(void), uint64_t interval)
+{
+	OpenThreads::ScopedLock<OpenThreads::Mutex> lock(timer_mutex);
+	tick_fn = fn;
+	tick_interval = interval;
+	tick_due = time_monotonic_us() + interval;
+}
+
 int CRCInput::checkTimers()
 {
 	int _id = 0;
@@ -759,6 +779,11 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 	int timer_id;
 	fd_set rfds;
 
+	static CAcceptRetry event_retry;
+	/* An event whose connection could not be taken keeps the event socket
+	   readable: up to this time the loop waits for everything but that socket. */
+	uint64_t event_pause_end = 0;
+
 	*data = 0;
 	last_key_repeated = false;
 
@@ -785,28 +810,73 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 	uint64_t getKeyBegin = time_monotonic_us();
 
 	while(1) {
+		// SIGTERM or SIGINT came: does not return on the GUI thread
+		stopsignal::checkpoint();
+		/* what is left, counted from the start each time: a tick, a key
+		   nobody gets or a timer removed meanwhile begins no new wait */
+		const uint64_t passed = time_monotonic_us() - getKeyBegin;
+		Timeout = InitialTimeout > passed ? InitialTimeout - passed : 0;
 		timer_id = 0;
+		/* the first timer to fall due and the tick, read under the lock:
+		   other threads set them, and a timer added or removed moves the
+		   list */
+		uint32_t next_id = 0;
+		uint64_t next_out = 0;
+		timer_mutex.lock();
 		if ( !timers.empty() )
 		{
-			uint64_t t_n = time_monotonic_us();
-			if ( timers[0].times_out< t_n )
+			next_id = timers[0].id;
+			next_out = timers[0].times_out;
+		}
+		void (*tick)(void) = tick_fn;
+		const uint64_t tick_out = tick_due;
+		timer_mutex.unlock();
+		const uint64_t wait_begin = time_monotonic_us();
+
+		if ( next_id != 0 )
+		{
+			uint64_t t_n = wait_begin;
+			if ( next_out< t_n )
 			{
 				timer_id = checkTimers();
+				if ( timer_id == 0 )
+					continue; // removed meanwhile
 				*msg = NeutrinoMessages::EVT_TIMER;
 				*data = timer_id;
 				return;
 			}
 			else
 			{
-				targetTimeout = timers[0].times_out - t_n;
+				targetTimeout = next_out - t_n;
 				if ( (uint64_t) targetTimeout> Timeout)
 					targetTimeout= Timeout;
 				else
-					timer_id = timers[0].id;
+					timer_id = next_id;
 			}
 		}
 		else
 			targetTimeout= Timeout;
+
+		// the tick only shortens the wait: what ends it stays the same
+		bool wait_for_tick = false;
+		if ( tick != NULL )
+		{
+			const uint64_t left = tick_out > wait_begin ? tick_out - wait_begin : 0;
+			if ( left < (uint64_t) targetTimeout )
+			{
+				targetTimeout = left;
+				wait_for_tick = true;
+			}
+		}
+
+		// and so does the end of the event socket's pause
+		const bool event_pause = event_pause_end > wait_begin;
+		bool wait_for_event = false;
+		if ( event_pause && event_pause_end - wait_begin < (uint64_t) targetTimeout )
+		{
+			targetTimeout = event_pause_end - wait_begin;
+			wait_for_event = true;
+		}
 
 		tvselect.tv_sec = targetTimeout/1000000;
 		tvselect.tv_usec = targetTimeout%1000000;
@@ -824,9 +894,13 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 #endif /* KEYBOARD_INSTEAD_OF_REMOTE_CONTROL */
 				FD_SET(fd_keyb, &rfds);
 
-		FD_SET(fd_event, &rfds);
+		if (!event_pause)
+			FD_SET(fd_event, &rfds);
 		FD_SET(fd_pipe_high_priority[0], &rfds);
 		FD_SET(fd_pipe_low_priority[0], &rfds);
+		const int fd_stop = stopsignal::wakeFd();
+		if (fd_stop != -1)
+			FD_SET(fd_stop, &rfds);
 
 		/* events keyPending() read ahead come first, so do not wait */
 		bool have_peeked = false;
@@ -836,7 +910,7 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		if (have_peeked)
 			tvselect.tv_sec = tvselect.tv_usec = 0;
 
-		int status =  select(fd_max+1, &rfds, NULL, NULL, &tvselect);
+		int status =  select(std::max(fd_max, fd_stop) + 1, &rfds, NULL, NULL, &tvselect);
 
 		if (have_peeked && status != -1) {
 			for (unsigned int i = 0; i < indev.size(); i++)
@@ -848,6 +922,9 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 
 		if ( status == -1 )
 		{
+			// a signal handler ran: the wait goes on
+			if (errno == EINTR)
+				continue;
 			perror("[neutrino - getMsg_us]: select returned ");
 			// in case of an error return timeout...?!
 			*msg = RC_timeout;
@@ -856,6 +933,16 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		}
 		else if ( status == 0 ) // Timeout!
 		{
+			if ( wait_for_event )
+				continue;
+			if ( wait_for_tick )
+			{
+				tick();
+				timer_mutex.lock();
+				tick_due = time_monotonic_us() + tick_interval;
+				timer_mutex.unlock();
+				continue;
+			}
 			if ( timer_id != 0 )
 			{
 				timer_id = checkTimers();
@@ -880,14 +967,16 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		{
 			struct event buf;
 
-			read(fd_pipe_high_priority[0], &buf, sizeof(buf));
+			// another thread that waits as well may have taken it
+			if (read(fd_pipe_high_priority[0], &buf, sizeof(buf)) == (ssize_t) sizeof(buf))
+			{
+				*msg  = buf.msg;
+				*data = buf.data;
 
-			*msg  = buf.msg;
-			*data = buf.data;
+				// printf("got event from high-pri pipe %x %x\n", *msg, *data );
 
-			// printf("got event from high-pri pipe %x %x\n", *msg, *data );
-
-			return;
+				return;
+			}
 		}
 
 
@@ -1009,13 +1098,20 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		   */
 #endif /* KEYBOARD_INSTEAD_OF_REMOTE_CONTROL */
 
+		int fd_eventclient = -1;
 		if(FD_ISSET(fd_event, &rfds)) {
 			//printf("[neutrino] event - accept!\n");
 			socklen_t          clilen;
 			struct sockaddr_in cliaddr;
 			clilen = sizeof(cliaddr);
-			int fd_eventclient = accept(fd_event, (struct sockaddr *) &cliaddr, &clilen);
+			fd_eventclient = accept(fd_event, (struct sockaddr *) &cliaddr, &clilen);
+			if (fd_eventclient >= 0)
+				event_retry.taken();
+			else if (event_retry.failed(errno, "neutrino event"))
+				event_pause_end = time_monotonic_us() + CAcceptRetry::pause_ms * 1000;
+		}
 
+		if (fd_eventclient >= 0) {
 			*msg = RC_nokey;
 			//printf("[neutrino] network event - read!\n");
 			CEventServer::eventHead emsg;
@@ -1709,14 +1805,16 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		{
 			struct event buf;
 
-			read(fd_pipe_low_priority[0], &buf, sizeof(buf));
+			// as with the pipe above
+			if (read(fd_pipe_low_priority[0], &buf, sizeof(buf)) == (ssize_t) sizeof(buf))
+			{
+				*msg  = buf.msg;
+				*data = buf.data;
 
-			*msg  = buf.msg;
-			*data = buf.data;
+				// printf("got event from low-pri pipe %x %x\n", *msg, *data );
 
-			// printf("got event from low-pri pipe %x %x\n", *msg, *data );
-
-			return;
+				return;
+			}
 		}
 
 		if ( InitialTimeout == 0 )
@@ -1728,17 +1826,13 @@ void CRCInput::getMsg_us(neutrino_msg_t * msg, neutrino_msg_data_t * data, uint6
 		}
 		else
 		{
-			//timeout neu kalkulieren
-			int64_t getKeyNow = time_monotonic_us();
-			int64_t diff = (getKeyNow - getKeyBegin);
-			if( Timeout <= (uint64_t) diff )
+			const uint64_t spent = time_monotonic_us() - getKeyBegin;
+			if( InitialTimeout <= spent )
 			{
 				*msg = RC_timeout;
 				*data = 0;
 				return;
 			}
-			else
-				Timeout -= diff;
 		}
 	}
 }
@@ -1931,7 +2025,7 @@ const char *CRCInput::findSpecialKeyName(const unsigned int key)
 			case RC_back:
 				return "back";
 			case RC_setup:
-				return "setup";
+				return "menu";
 			case RC_red:
 				return "red button";
 			case RC_green:

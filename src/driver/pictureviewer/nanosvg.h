@@ -24,10 +24,15 @@
  *
  * Bounding box calculation based on http://blog.hackers-cafe.net/2009/06/how-to-calculate-bezier-curves-bounding.html
  *
+ * Altered for Neutrino: reading a file has a limit for the time and one for the
+ * memory it takes.
+ *
  */
 
 #ifndef NANOSVG_H
 #define NANOSVG_H
+
+#include <stddef.h>
 
 #ifndef NANOSVG_CPLUSPLUS
 #ifdef __cplusplus
@@ -56,7 +61,7 @@ extern "C" {
 /* Example Usage:
 	// Load SVG
 	NSVGimage* image;
-	image = nsvgParseFromFile("test.svg", "px", 96);
+	image = nsvgParseFromFile("test.svg", "px", 96, 16 * 1024 * 1024);
 	printf("size: %f x %f\n", image->width, image->height);
 	// Use...
 	for (NSVGshape *shape = image->shapes; shape != NULL; shape = shape->next) {
@@ -173,11 +178,12 @@ typedef struct NSVGimage
 } NSVGimage;
 
 // Parses SVG file from a file, returns SVG image as paths.
-NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi);
+// A file that takes too much time or more than memory bytes is given up: NULL.
+NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi, size_t memory);
 
 // Parses SVG file from a null terminated string, returns SVG image as paths.
-// Important note: changes the string.
-NSVGimage* nsvgParse(char* input, const char* units, float dpi);
+// Important note: changes the string. The string does not count as memory it takes.
+NSVGimage* nsvgParse(char* input, const char* units, float dpi, size_t memory);
 
 // Duplicates a path.
 NSVGpath* nsvgDuplicatePath(NSVGpath* p);
@@ -209,6 +215,12 @@ void nsvgDelete(NSVGimage* image);
 #define NSVG_ALIGN_NONE 0
 #define NSVG_ALIGN_MEET 1
 #define NSVG_ALIGN_SLICE 2
+
+// What reading a file may cost before it is given up, beyond going through its
+// text once: a step for each gradient or stop that is looked at.
+#define NSVG__PARSE_STEPS	(1 << 24)
+#define NSVG__STOP_STEPS	16	// a stop copied for a shape
+#define NSVG__BLOCK_SIZE	32	// the most malloc adds to a small block
 
 #define NSVG_NOTUSED(v) do { (void)(1 ? (void)0 : ( (void)(v) ) ); } while(0)
 #define NSVG_RGB(r, g, b) (((unsigned int)r) | ((unsigned int)g << 8) | ((unsigned int)b << 16))
@@ -503,6 +515,8 @@ typedef struct NSVGparser
 	float dpi;
 	char pathFlag;
 	char defsFlag;
+	int steps;	// left for this file, 0 once it is given up
+	size_t memory;	// left for this file
 } NSVGparser;
 
 static void nsvg__xformIdentity(float* t)
@@ -699,6 +713,8 @@ static NSVGparser* nsvg__createParser()
 	if (p->image == NULL) goto error;
 	memset(p->image, 0, sizeof(NSVGimage));
 
+	p->steps = NSVG__PARSE_STEPS;
+
 	// Init style
 	nsvg__xformIdentity(p->attr[0].xform);
 	memset(p->attr[0].id, 0, sizeof p->attr[0].id);
@@ -769,6 +785,33 @@ static void nsvg__deleteParser(NSVGparser* p)
 	}
 }
 
+// Takes n steps from what is left for the file. 0 without enough of them.
+static int nsvg__take(NSVGparser* p, int n)
+{
+	if (p->steps <= n)
+	{
+		p->steps = 0;
+		return 0;
+	}
+	p->steps -= n;
+	return 1;
+}
+
+// Takes a block of size bytes from the memory left for the file. 0 without enough
+// of it, and the file is given up.
+static int nsvg__room(NSVGparser* p, size_t size)
+{
+	size += NSVG__BLOCK_SIZE;
+	if (p->memory < size)
+	{
+		p->memory = 0;
+		p->steps = 0;
+		return 0;
+	}
+	p->memory -= size;
+	return 1;
+}
+
 static void nsvg__resetPath(NSVGparser* p)
 {
 	p->npts = 0;
@@ -778,9 +821,19 @@ static void nsvg__addPoint(NSVGparser* p, float x, float y)
 {
 	if (p->npts+1 > p->cpts)
 	{
-		p->cpts = p->cpts ? p->cpts*2 : 8;
-		p->pts = (float*)realloc(p->pts, p->cpts*2*sizeof(float));
-		if (!p->pts) return;
+		int cpts = p->cpts ? p->cpts*2 : 8;
+		float* pts = NULL;
+		if (nsvg__room(p, cpts*2*sizeof(float)))
+			pts = (float*)realloc(p->pts, cpts*2*sizeof(float));
+		if (!pts)
+		{
+			p->steps = 0;
+			return;
+		}
+		if (p->cpts)
+			p->memory += p->cpts*2*sizeof(float) + NSVG__BLOCK_SIZE;
+		p->pts = pts;
+		p->cpts = cpts;
 	}
 	p->pts[p->npts*2+0] = x;
 	p->pts[p->npts*2+1] = y;
@@ -907,7 +960,7 @@ static NSVGgradientData* nsvg__findGradientData(NSVGparser* p, const char* id)
 	NSVGgradientData* grad = p->gradients;
 	if (id == NULL || *id == '\0')
 		return NULL;
-	while (grad != NULL)
+	while (grad != NULL && nsvg__take(p, 1))
 	{
 		if (strcmp(grad->id, id) == 0)
 			return grad;
@@ -948,8 +1001,9 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 		refIter++;
 		if (refIter > 32) break; // prevent infite loops on malformed data
 	}
-	if (stops == NULL) return NULL;
+	if (stops == NULL || !nsvg__take(p, nstops * NSVG__STOP_STEPS)) return NULL;
 
+	if (!nsvg__room(p, sizeof(NSVGgradient) + sizeof(NSVGgradientStop)*(nstops-1))) return NULL;
 	grad = (NSVGgradient*)malloc(sizeof(NSVGgradient) + sizeof(NSVGgradientStop)*(nstops-1));
 	if (grad == NULL) return NULL;
 
@@ -1068,7 +1122,7 @@ static void nsvg__addShape(NSVGparser* p)
 	NSVGpath* path;
 	int i;
 
-	if (p->plist == NULL)
+	if (p->plist == NULL || !nsvg__room(p, sizeof(NSVGshape)))
 		return;
 
 	shape = (NSVGshape*)malloc(sizeof(NSVGshape));
@@ -1180,6 +1234,9 @@ static void nsvg__addPath(NSVGparser* p, char closed)
 
 	// Expect 1 + N*3 points (N = number of cubic bezier segments).
 	if ((p->npts % 3) != 1)
+		return;
+
+	if (!nsvg__room(p, sizeof(NSVGpath)) || !nsvg__room(p, p->npts*2*sizeof(float)))
 		return;
 
 	path = (NSVGpath*)malloc(sizeof(NSVGpath));
@@ -1678,6 +1735,9 @@ static float nsvg__parseCoordinate(NSVGparser* p, const char* str, float orig, f
 	return nsvg__convertToPixels(p, coord, orig, length);
 }
 
+// Returns how far the arguments go, as a negative number when they are not
+// complete. Without one of the brackets that is up to the end of the text, as
+// nothing else in it can be complete then.
 static int nsvg__parseTransformArgs(const char* str, float* args, int maxNa, int* na)
 {
 	const char* end;
@@ -1685,20 +1745,21 @@ static int nsvg__parseTransformArgs(const char* str, float* args, int maxNa, int
 	char it[64];
 
 	*na = 0;
+	memset(args, 0, maxNa*sizeof(float));
 	ptr = str;
 	while (*ptr && *ptr != '(') ++ptr;
 	if (*ptr == 0)
-		return 1;
+		return -(int)(ptr - str);
 	end = ptr;
 	while (*end && *end != ')') ++end;
 	if (*end == 0)
-		return 1;
+		return -(int)(end - str);
 
 	while (ptr < end)
 	{
 		if (*ptr == '-' || *ptr == '+' || *ptr == '.' || nsvg__isdigit(*ptr))
 		{
-			if (*na >= maxNa) return 0;
+			if (*na >= maxNa) return -(int)(end - str);
 			ptr = nsvg__parseNumber(ptr, it, 64);
 			args[(*na)++] = (float)nsvg__atof(it);
 		}
@@ -1707,7 +1768,7 @@ static int nsvg__parseTransformArgs(const char* str, float* args, int maxNa, int
 			++ptr;
 		}
 	}
-	return (int)(end - str);
+	return *na > 0 ? (int)(end - str) : -(int)(end - str);
 }
 
 
@@ -1716,7 +1777,7 @@ static int nsvg__parseMatrix(float* xform, const char* str)
 	float t[6];
 	int na = 0;
 	int len = nsvg__parseTransformArgs(str, t, 6, &na);
-	if (na != 6) return len;
+	if (na != 6) return len > 0 ? -len : len;
 	memcpy(xform, t, sizeof(float)*6);
 	return len;
 }
@@ -1775,6 +1836,7 @@ static int nsvg__parseRotate(float* xform, const char* str)
 	float m[6];
 	float t[6];
 	int len = nsvg__parseTransformArgs(str, args, 3, &na);
+	if (na == 2) return len > 0 ? -len : len;	// a center has two coordinates
 	if (na == 1)
 		args[1] = args[2] = 0.0f;
 	nsvg__xformIdentity(m);
@@ -1823,13 +1885,13 @@ static void nsvg__parseTransform(float* xform, const char* str)
 			++str;
 			continue;
 		}
-		if (len != 0)
+		if (len > 0)
 		{
 			str += len;
 		}
 		else
 		{
-			++str;
+			str -= len;
 			continue;
 		}
 
@@ -1841,9 +1903,9 @@ static void nsvg__parseUrl(char* id, const char* str)
 {
 	int i = 0;
 	str += 4; // "url(";
-	if (*str == '#')
+	if (*str && *str == '#')
 		str++;
-	while (i < 63 && *str != ')')
+	while (i < 63 && *str && *str != ')')
 	{
 		id[i] = *str++;
 		i++;
@@ -2960,7 +3022,9 @@ static void nsvg__parseSVG(NSVGparser* p, const char** attr)
 static void nsvg__parseGradient(NSVGparser* p, const char** attr, char type)
 {
 	int i;
-	NSVGgradientData* grad = (NSVGgradientData*)malloc(sizeof(NSVGgradientData));
+	NSVGgradientData* grad = NULL;
+	if (nsvg__room(p, sizeof(NSVGgradientData)))
+		grad = (NSVGgradientData*)malloc(sizeof(NSVGgradientData));
 	if (grad == NULL) return;
 	memset(grad, 0, sizeof(NSVGgradientData));
 	grad->units = NSVG_OBJECT_SPACE;
@@ -3063,7 +3127,7 @@ static void nsvg__parseGradientStop(NSVGparser* p, const char** attr)
 {
 	NSVGattrib* curAttr = nsvg__getAttr(p);
 	NSVGgradientData* grad;
-	NSVGgradientStop* stop;
+	NSVGgradientStop* stop, *stops;
 	int i, idx;
 
 	curAttr->stopOffset = 0;
@@ -3077,11 +3141,16 @@ static void nsvg__parseGradientStop(NSVGparser* p, const char** attr)
 
 	// Add stop to the last gradient.
 	grad = p->gradients;
-	if (grad == NULL) return;
+	if (grad == NULL || !nsvg__take(p, grad->nstops + 1) || !nsvg__room(p, sizeof(NSVGgradientStop))) return;
 
+	stops = (NSVGgradientStop*)realloc(grad->stops, sizeof(NSVGgradientStop)*(grad->nstops + 1));
+	if (stops == NULL)
+	{
+		p->steps = 0;
+		return;
+	}
+	grad->stops = stops;
 	grad->nstops++;
-	grad->stops = (NSVGgradientStop*)realloc(grad->stops, sizeof(NSVGgradientStop)*grad->nstops);
-	if (grad->stops == NULL) return;
 
 	// Insert
 	idx = grad->nstops-1;
@@ -3372,7 +3441,7 @@ static void nsvg__scaleToViewbox(NSVGparser* p, const char* units)
 	}
 }
 
-NSVGimage* nsvgParse(char* input, const char* units, float dpi)
+NSVGimage* nsvgParse(char* input, const char* units, float dpi, size_t memory)
 {
 	NSVGparser* p;
 	NSVGimage* ret = 0;
@@ -3383,21 +3452,25 @@ NSVGimage* nsvgParse(char* input, const char* units, float dpi)
 		return NULL;
 	}
 	p->dpi = dpi;
+	p->memory = memory;
 
 	nsvg__parseXML(input, nsvg__startElement, nsvg__endElement, nsvg__content, p);
 
 	// Scale to viewBox
 	nsvg__scaleToViewbox(p, units);
 
-	ret = p->image;
-	p->image = NULL;
+	if (p->steps > 0)
+	{
+		ret = p->image;
+		p->image = NULL;
+	}
 
 	nsvg__deleteParser(p);
 
 	return ret;
 }
 
-NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi)
+NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi, size_t memory)
 {
 	FILE* fp = NULL;
 	size_t size;
@@ -3406,15 +3479,17 @@ NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi)
 
 	fp = fopen(filename, "rb");
 	if (!fp) goto error;
-	fseek(fp, 0, SEEK_END);
+	if (fseek(fp, 0, SEEK_END)) goto error;
 	size = ftell(fp);
-	fseek(fp, 0, SEEK_SET);
+	if (size == (size_t)-1) goto error;
+	if (size >= memory) goto error;
+	if (fseek(fp, 0, SEEK_SET)) goto error;
 	data = (char*)malloc(size+1);
 	if (data == NULL) goto error;
 	if (fread(data, 1, size, fp) != size) goto error;
 	data[size] = '\0';	// Must be null terminated.
 	fclose(fp);
-	image = nsvgParse(data, units, dpi);
+	image = nsvgParse(data, units, dpi, memory-size-1);
 	free(data);
 
 	return image;

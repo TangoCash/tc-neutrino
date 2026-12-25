@@ -60,7 +60,9 @@ CServiceScan::CServiceScan()
 {
 	started = false;
 	running = false;
+	active = false;
 	abort_scan = false;
+	bouquets_reloaded = false;
 
 	cable_nid = 0;
 	fst_version = 0;
@@ -79,10 +81,20 @@ bool CServiceScan::Start(scan_type_t mode, void * arg)
 
 	scan_mode = mode;
 	scan_arg = arg;
+	/* The mode of a provider scan lies on the stack of the caller, which may
+	   have returned by the time the thread runs. */
+	if (mode == SCAN_PROVIDER)
+		flags = *((int *)arg);
 	abort_scan = false;
+	bouquets_reloaded = false;
+	// not the count of the scan before, should the thread not start
+	found_channels = 0;
 
         started = true;
+        active = true;
         int ret = start();
+        if (ret != 0)
+                active = false;
         return (ret == 0);
 }
 
@@ -132,6 +144,7 @@ void CServiceScan::run()
 		default:
 			break;
 	}
+	active = false;
 }
 
 void CServiceScan::CleanAllMaps()
@@ -334,23 +347,27 @@ _repeat:
 			continue;
 		}
 		scanedtransponders.insert(transponder_pair_t(t.transponder_id, t));
-		/* partial compare with existent transponders, update params if found */
-		for (stiterator ttI = transponders.begin(); ttI != transponders.end(); ++ttI) {
-			if(t == ttI->second) {
-				ttI->second.dump("[scan] similar tp, old");
-				t.dump("[scan] similar tp, new");
-				ttI->second.feparams = t.feparams;
-				break;
-			}
-		}
 
 		transponder_id_t TsidOnid = CREATE_TRANSPONDER_ID64(freq, satellitePosition,
 				tI->second.original_network_id, tI->second.transport_stream_id);
+		{
+			// under the channel lock, which a tune holds while it reads this list
+			CServiceManager::ChannelGuard guard;
+			/* partial compare with existent transponders, update params if found */
+			for (stiterator ttI = transponders.begin(); ttI != transponders.end(); ++ttI) {
+				if(t == ttI->second) {
+					ttI->second.dump("[scan] similar tp, old");
+					t.dump("[scan] similar tp, new");
+					ttI->second.feparams = t.feparams;
+					break;
+				}
+			}
 
-		stiterator stI = transponders.find(TsidOnid);
-		if(stI == transponders.end()) {
-			transponder t2(TsidOnid, tI->second.feparams);
-			transponders.insert(transponder_pair_t(TsidOnid, t2));
+			stiterator stI = transponders.find(TsidOnid);
+			if(stI == transponders.end()) {
+				transponder t2(TsidOnid, tI->second.feparams);
+				transponders.insert(transponder_pair_t(TsidOnid, t2));
+			}
 		}
 		printf("[scan] tpid ready: %" PRIx64 "\n", TsidOnid);
 	}
@@ -361,6 +378,7 @@ _repeat:
 		std::string pname = networkName;
 		INFO("network [%s] %d logical channels (%d hd)\n", pname.c_str(), (int)nit_logical_map.size(), (int)nit_hd_logical_map.size());
 		g_bouquetManager->loadBouquets(true);
+		bouquets_reloaded = true;
 		CServiceManager::getInstance()->ResetChannelNumbers(true, true);
 		CZapitBouquet* bouquet;
 		int bouquetId = g_bouquetManager->existsUBouquet(pname.c_str());
@@ -568,7 +586,7 @@ void CServiceScan::SaveServices()
 
 bool CServiceScan::ScanProviders()
 {
-	flags = *((int *)scan_arg);
+	bool changed = false;
 	scanBouquetManager = new CBouquetManager();
 
 	printf("[scan] NIT %s, fta only: %s, satellites %s\n", flags & SCAN_NIT ? "yes" : "no",
@@ -593,6 +611,7 @@ bool CServiceScan::ScanProviders()
 
 		if( !scanBouquetManager->Bouquets.empty() ) {
 			scanBouquetManager->saveBouquets(bouquetMode, spI->second.c_str(), position);
+			changed = true;
 		}
 		scanBouquetManager->clearAll();
 	}
@@ -605,8 +624,19 @@ bool CServiceScan::ScanProviders()
 		CZapitClient myZapitClient;
 		myZapitClient.reloadCurrentServices();
 	} else {
+		/* Aborted after another satellite was done: its bouquets are in the
+		   list already, and in no file. Or the logical numbers were read, and
+		   the bouquets of the providers are out of the list. Back to what the
+		   files hold, before anybody hears that the scan is over. */
+		changed |= bouquets_reloaded;
+		if (changed)
+			g_bouquetManager->loadBouquets();
 		Cleanup(false);
 		frontend->setTsidOnid(0);
+		if (changed) {
+			CZapitClient myZapitClient;
+			myZapitClient.reloadCurrentServices();
+		}
 #if 0
 		t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 		CZapit::getInstance()->ZapIt(live_channel_id, false);
@@ -672,8 +702,14 @@ bool CServiceScan::ScanTransponder()
 		CZapitClient myZapitClient;
 		myZapitClient.reloadCurrentServices();
 	} else {
+		if (bouquets_reloaded)
+			g_bouquetManager->loadBouquets();
 		Cleanup(false);
 		frontend->setTsidOnid(0);
+		if (bouquets_reloaded) {
+			CZapitClient myZapitClient;
+			myZapitClient.reloadCurrentServices();
+		}
 #if 0
 		t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 		CZapit::getInstance()->ZapIt(live_channel_id, false);

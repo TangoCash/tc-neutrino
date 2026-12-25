@@ -150,11 +150,16 @@ class CInfoViewer : public CInfoViewerBase
 	void reset_allScala();
 	void check_channellogo_ca_SettingsChange();
 	void sendNoEpg(const t_channel_id channel_id);
-	bool showLivestreamInfo();
+	/* a web channel's stream info on the two event lines; again: over a
+	   bar that was painted anew */
+	bool showLivestreamInfo(bool again = false);
 
 	CComponentsWindowMax *ecmInfoBox;
 
  public:
+	/* the bar is up and shows a file, not a channel */
+	bool	showsFile() const override { return is_visible && fileplay; }
+
 	void ecmInfoBox_hide() override;
 	void ecmInfoBox_show(const char * txt, int w, int h, Font * font) override;
 
@@ -178,6 +183,8 @@ class CInfoViewer : public CInfoViewerBase
 
 	int     handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data) override;
 
+	void	getLivestreamInfo(std::string &info1, std::string &info2) override;
+
 	void    changePB() override;
 	void 	ResetPB();
 	void    showSNR() override;
@@ -185,9 +192,5 @@ class CInfoViewer : public CInfoViewerBase
 	void	setUpdateTimer(uint64_t interval) override;
 	void 	ResetModules(bool kill = false) override;
 	bool 	hasTimeout() override;
-
-protected:
-	//NI: fills _livestreamInfo1/_livestreamInfo2 without painting, see init_livestreamInfo()
-	void initLiveStreamInfo() override;
 };
 #endif

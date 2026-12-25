@@ -45,6 +45,7 @@ CComponentsTimer::CComponentsTimer(const int64_t& interval)
 	tm_thread_name		= string();
 	tm_interval 		= interval;
 	tm_enable 		= false;
+	tm_blocked		= false;
 	tm_ticks		= 0;
 	sl_cleanup_timer	= sigc::mem_fun(*this, &CComponentsTimer::stopThread);
 	CNeutrinoApp::getInstance()->OnBeforeRestart.connect(sl_cleanup_timer);
@@ -88,16 +89,17 @@ void CComponentsTimer::threadCallback(CComponentsTimer *tm)
 				i += tm->tm_interval;
 			i = 0;
 
-			if (!tm->OnTimer.blocked())
+			if (!tm->tm_blocked)
 			{
 				tm->OnTimer();
-				while (i < MAX_COUNT)
+				while (tm->tm_enable && i < MAX_COUNT)
 				{
-					if (tm->tm_enable)
-						this_thread::sleep_for(std::chrono::milliseconds(1));
+					this_thread::sleep_for(std::chrono::milliseconds(1));
 					i++;
 				}
 			}
+			else
+				this_thread::sleep_for(std::chrono::milliseconds(1)); // short, unblock() has to take effect at once
 			tm->tm_ticks ++;
 		}
 	}

@@ -449,7 +449,7 @@ bool CMovieBrowser::showMenu(bool calledExternally)
 	}
 
 	if (!calledExternally) {
-		if (ts_only != m_settings.ts_only || dirMenu.isChanged())
+		if (ts_only != m_settings.ts_only || dirMenu.isChanged() || scanDirsChanged())
 			loadMovies(false);
 
 		bool reInitFrames = (
@@ -482,9 +482,6 @@ bool CMovieBrowser::showMenu(bool calledExternally)
 		delete notifiers[i];
 
 	delete nfs;
-
-	if (m_header && m_header->getClockObject())
-		m_header->enableClock();
 
 	return(true);
 }
@@ -638,14 +635,7 @@ int CFileChooser::exec(CMenuTarget* parent, const std::string & /*actionKey*/)
 	if (parent != NULL)
 		parent->hide();
 
-	CFileBrowser browser;
-	browser.Dir_Mode=true;
-	std::string oldPath = *dirPath;
-	if (browser.exec(dirPath->c_str())) {
-		*dirPath = browser.getSelectedFile()->Name;
-		if (check_dir(dirPath->c_str(), true))
-			*dirPath = oldPath;
-	}
+	chooserDir(*dirPath, true, "movie", true);
 
 	return menu_return::RETURN_REPAINT;
 }
@@ -656,11 +646,11 @@ CDirMenu::CDirMenu(std::vector<MB_DIR>* dir_list)
 	changed = false;
 	dirList = dir_list;
 
-	if (dirList->empty())
-		return;
-
 	for (i = 0; i < MB_MAX_DIRS; i++)
 		dirNfsMountNr[i] = -1;
+
+	if (dirList->empty())
+		return;
 
 	for (i = 0; i < dirList->size() && i < MB_MAX_DIRS; i++)
 	{

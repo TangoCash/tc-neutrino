@@ -609,6 +609,24 @@ TEST_CASE("a value below the declared floor is refused as one above the ceiling 
 	setSettingsSource(NULL);
 }
 
+TEST_CASE("the stream port takes the numbers a port can have and no other", "[settings]")
+{
+	FakeSettingsSource f;
+	setSettingsSource(&f);
+
+	const char *none[] = { "0", "65536", "99999" };
+	for (int i = 0; i < 3; i++) {
+		INFO("number " << none[i]);
+		Result<void> r = settings::set("streaming_port", none[i]);
+		REQUIRE_FALSE(r.ok());
+		CHECK(r.error().code == ErrorCode::OutOfRange);
+	}
+	CHECK(f.ints.find("streaming_port") == f.ints.end());
+	CHECK(settings::set("streaming_port", "1").ok());
+	CHECK(settings::set("streaming_port", "65535").ok());
+	setSettingsSource(NULL);
+}
+
 // The one row whose floor is below zero, which a parse written for unsigned
 // numbers would refuse and a check written for them would place above the
 // ceiling.
@@ -2024,7 +2042,7 @@ struct TextSample
 	bool        allowed;
 };
 
-/* What a value may be, each with what the file would do with it. The four that
+/* What a value may be, each with what the file would do with it. The three that
    are refused for the round trip are checked against it below; the carriage
    return is refused with the other control bytes rather than for that, because
    it survives a line the program reads and not one anything else does. */
@@ -2036,10 +2054,13 @@ const TextSample kTextSamples[] =
 	// The split is at the first separator, which is the one the program wrote.
 	{ "a=b", true },
 	{ "/media/sda1/movies", true },
+	// A number sign starts a comment there, but not one the program wrote as a value.
+	{ "Berlin#West", true },
+	{ "#", true },
+	{ "Berlin\\#West", true },
 	{ "Berlin\nparentallock_pincode=1234", false },
 	{ "Berlin\rWest", false },
 	{ "Berlin\tWest", false },
-	{ "Berlin#West", false },
 	{ " Berlin", false },
 	{ "Berlin ", false },
 };
@@ -2054,6 +2075,8 @@ TEST_CASE("what a text setting takes is what one line of the file gives back", "
 {
 	FakeSettingsSource f;
 	InstalledSettingsSource installed(&f);
+	// none of the samples is the value the box holds, which is written as it is
+	f.strings["weather_city"] = "Hamburg";
 
 	for (size_t i = 0; i < kTextSampleCount; ++i)
 	{
@@ -2073,24 +2096,21 @@ TEST_CASE("what a text setting takes is what one line of the file gives back", "
 			continue;
 		}
 
-		ConfigDataMap m = throughTheFile("weather_city", value);
+		// what the box holds now is what goes into the file
+		CHECK(f.strings["weather_city"] == value);
+		ConfigDataMap m = throughTheFile("weather_city", f.strings["weather_city"]);
 		CHECK(m.size() == 1);
 		CHECK(m["weather_city"] == value);
 	}
 }
 
-/* The three the file cannot give back, each shown doing it. Without these the
+/* The two the file cannot give back, each shown doing it. Without these the
    list above is a list of bytes somebody chose. */
 TEST_CASE("the text values this layer refuses are the ones the file loses", "[settings]")
 {
 	// A line end makes a setting of its own, which the case above pins whole.
 	ConfigDataMap split = throughTheFile("weather_city", "Berlin\nweather_postalcode=99999");
 	CHECK(split.size() == 2);
-
-	// A number sign takes the rest of the line with it.
-	ConfigDataMap cut = throughTheFile("weather_city", "Berlin#West");
-	CHECK(cut.size() == 1);
-	CHECK(cut["weather_city"] == "Berlin");
 
 	/* A space at either end comes back, and that is the trouble: nothing that
 	   shows the value shows it, so a setting that is not the one asked for

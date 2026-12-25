@@ -38,6 +38,7 @@
 #include "getservices.h"
 #include "frontend_c.h"
 #include "satconfig.h"
+#include "snrscale.h"
 #include <connection/basicserver.h>
 #include <zapit/client/msgtypes.h>
 #include <zapit/tunershare.h>
@@ -149,6 +150,21 @@ static inline bool is_dtv_stats_errno_ignored(int err)
 	}
 }
 #endif
+
+/* What FE_READ_SIGNAL_STRENGTH and FE_READ_SNR answer where there is nothing
+   to read: the driver lacks the call, or nothing is tuned. */
+static inline bool is_fe_read_errno_ignored(int err)
+{
+	switch (err) {
+	case ENOTTY:
+	case EOPNOTSUPP:
+	case 524:     /* ENOTSUPP, the answer of newer kernels to a call the driver lacks; no header has it */
+	case EAGAIN:  /* nothing is tuned */
+		return true;
+	default:
+		return false;
+	}
+}
 
 CFrontend::CFrontend(int Number, int Adapter)
 {
@@ -778,6 +794,9 @@ fe_status_t CFrontend::getStatus(void) const
 {
 	if (remote)
 		return CTunerShare::getInstance()->remoteActive(const_cast<CFrontend *>(this)) ? FE_HAS_LOCK : (fe_status_t)0;
+	if (adapter == -1)
+		return FE_HAS_LOCK;
+
 	struct dvb_frontend_event event;
 	event.status = FE_REINIT;
 	fop(ioctl, FE_READ_STATUS, &event.status);
@@ -797,6 +816,10 @@ uint32_t CFrontend::getBitErrorRate(void) const
 uint16_t CFrontend::getSignalStrength(void) const
 {
 	uint16_t strength = 0;
+
+	// Nothing is asked of a closed frontend, and errno is that of another call.
+	if (fd < 0)
+		return 0;
 
 #if _HAVE_DVB510
 	dtv_property prop[1];
@@ -826,8 +849,8 @@ uint16_t CFrontend::getSignalStrength(void) const
 	}
 #endif
 	// fallback to old DVB API
-	if (!strength)
-		fop(ioctl, FE_READ_SIGNAL_STRENGTH, &strength);
+	if (!strength && quiet_fop(ioctl, FE_READ_SIGNAL_STRENGTH, &strength) < 0 && !is_fe_read_errno_ignored(errno))
+		ERROR("ioctl(fd, FE_READ_SIGNAL_STRENGTH, &strength)");
 
 	return strength;
 }
@@ -835,6 +858,9 @@ uint16_t CFrontend::getSignalStrength(void) const
 uint16_t CFrontend::getSignalNoiseRatio(void) const
 {
 	uint16_t snr = 0;
+
+	if (fd < 0)
+		return 0;
 
 #if _HAVE_DVB510
 	dtv_property prop[1];
@@ -859,7 +885,7 @@ uint16_t CFrontend::getSignalNoiseRatio(void) const
 		{
 			if (prop[0].u.st.stat[i].scale == FE_SCALE_DECIBEL)
 			{
-				snr = prop[0].u.st.stat[i].svalue / 10;
+				snr = snrscale::share(prop[0].u.st.stat[i].svalue, currentTransponder.feparams.delsys);
 			}
 			else if (prop[0].u.st.stat[i].scale == FE_SCALE_RELATIVE)
 			{
@@ -869,8 +895,8 @@ uint16_t CFrontend::getSignalNoiseRatio(void) const
 	}
 #endif
 	// fallback to old DVB API
-	if (!snr)
-		fop(ioctl, FE_READ_SNR, &snr);
+	if (!snr && quiet_fop(ioctl, FE_READ_SNR, &snr) < 0 && !is_fe_read_errno_ignored(errno))
+		ERROR("ioctl(fd, FE_READ_SNR, &snr)");
 
 	return snr;
 }
@@ -1463,6 +1489,13 @@ uint32_t CFrontend::getFEBandwidth(fe_bandwidth_t bandwidth)
 int CFrontend::setFrontend(const FrontendParameters *feparams, bool nowait)
 {
 	tuned = false;
+
+	if (adapter == -1) {
+		/* the frontend SIMULATE_FE has put in: every transponder is
+		   "there", what the demux then delivers is up to the HAL */
+		tuned = true;
+		return tuned;
+	}
 
 	struct dvb_frontend_event ev;
 	{

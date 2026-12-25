@@ -30,12 +30,14 @@
 #ifndef __OPKG_MANAGER__
 #define __OPKG_MANAGER__
 
+#include "gui/opkg/opkg_categories.h"
 #include "gui/opkg/opkg_companions.h"
+#include "gui/opkg/opkg_failure.h"
 #include "gui/widget/hintbox.h"
 #include "gui/widget/menue.h"
 
+#include <ctime>
 #include <map>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -57,6 +59,7 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 		struct pkg {
 			std::string 	name,
 					version,
+					feed_version,
 					desc,
 					section,
 					priority,
@@ -75,12 +78,14 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 					installed_time,
 					hint;
 			bool installed;
-			bool upgradable;
+			bool upgradable; // opkg lists it with the updates, even if only for a version it passes over
+			bool has_update; // opkg lists a version of a feed as the update of the installed one
 			CMenuForwarder *forwarder;
 				pkg() { }
 				pkg(std::string &_name)
 					: name(_name),
 					version(""),
+					feed_version(""),
 					desc(""),
 					section(""),
 					priority(""),
@@ -100,68 +105,61 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 					hint(""),
 					installed(false),
 					upgradable(false),
+					has_update(false),
 					forwarder(NULL) { }
 		};
 		std::map<std::string,pkg> pkg_map;
+
+		// The packages of pkg_map the user gets to see, by name; read anew when pkg_map was
+		opkgcategories::Packages packages;
+		bool packages_read;
+
+		// What the list shows of them. The settings keep it.
+		opkgcategories::View view;
+
+		// What is searched for, empty if nothing is. The list then shows the hits, the best
+		// ones first, or what search_view shows of them, and leaves view as it is.
+		std::string search;
+		opkgcategories::View search_view;
+
+		// The row of the first package in the menu, and where the cursor was when the search began
+		int first_row;
+		std::string row_before_search;
+		int position_before_search;
 
 		int width;
 		int is_wizard;
 		std::string terminal_str;
 		void init(int wizard_mode);
-		bool silent; // Controls some screen messages, eg, avoids unintended or disturbing messages on update checks at background.
 
 		//filter
 		std::vector<std::string> v_bad_pattern, v_good_pattern;
 
 		CMenuWidget *menu;
 		bool menu_used;
-		bool installed;
+		bool install_ran; // an install or a system update ran since the menu was opened
 		bool expert_mode;
 		std::string *local_dir;
 
 		CLoaderHint *loadBox;
 
-		bool has_err;
-		typedef struct OPKG_error_data_t
-		{
-			std::string	id;
-			int		num;
-		}OPKG_error_struct_t;
-		//error types
-		enum
-		{
-			OPKG_UNKNOWN_ERR 		=-1,
-			OPKG_SUCCESS		= 0,
-			OPKG_UNSATISFIED_DEPS_ERR = 5,
-			OPKG_DOWNLOAD_ERR		= 11,
-			OPKG_CONFLICT_ERR		= 12,
-			OPKG_OUT_OF_SPACE_ERR	= 15,
-			OPKG_PREREM_SCRIPT_ERR	= 16,
-		};
-		OPKG_error_data_t *err_list;
-		void OPKG_ERRORS()
-		{
-			static OPKG_error_data_t errlist[] = { 	{ "Cannot satisfy the following dependencies"	, OPKG_UNSATISFIED_DEPS_ERR	}, 
-								{ "No space left on device"			, OPKG_OUT_OF_SPACE_ERR 		},
-								{ "The following packages conflict"		, OPKG_CONFLICT_ERR		},
-								{ "Only have"					, OPKG_OUT_OF_SPACE_ERR 		},
-								{ "prerm script for package"			, OPKG_PREREM_SCRIPT_ERR		},
-							} ;
-			err_list = errlist;
-		};
-		void showErr(int* res);
-
+		//!Runs a command and leaves what it wrote in terminal_str. Returns its exit status. Once the program ends,
+		//!no command is started any more, and the answer is -1.
 		int execCmd(const char* cmdstr, int verbose_mode = 0);
 		int execCmd(std::string cmdstr, int verbose_mode = 0) {
 			return execCmd(cmdstr.c_str(), verbose_mode);
 		};
-		void pullPkgData();
-		std::string getBlankPkgName(const std::string &line);
+		//!Reads what opkg tells of the packages. Returns whether both of its commands ended with status 0 and no
+		//!other opkg held its lock before or after them; if not, packages or updates may be missing.
+		bool pullPkgData();
+		//!Reads the packages again after they or the lists may have changed, and shows them
+		void reloadPackages(const std::string &pkg_name, int selected);
 
+		//!The flag file and the line in the info bar, always both, for the updates counted last
+		void setUpdateNotice();
 		void handleUpdateFlagFile();
-		void initUpdateMessage(bool enable_message = true);
+		void initUpdateMessage();
 		bool removeInfoBarTxt();
-		std::mutex opk_mutex;
 
 		/*!
 		* Gets an info from from a package via keywords as std::string
@@ -174,6 +172,31 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 
 		int initMenu();
 		void updateMenu();
+
+		//!Fills 'packages' if pkg_map was read since
+		void readPackages();
+		//!The packages the list is about: all of them, or the hits of a search
+		opkgcategories::Packages getListedPackages() const { return opkgcategories::search(packages, search); }
+		//!What was chosen to be shown of them
+		const opkgcategories::View &getChosenView() const { return search.empty() ? view : search_view; }
+		std::string getViewName(const opkgcategories::View &v) const;
+		static std::string getCategoryName(const std::string &category);
+		static std::string getCategoryHint(const opkgcategories::Category &category);
+
+		//!Lets the user choose what the list shows, in a menu of its own. Returns a menu_return value.
+		int chooseView();
+		//!Asks what to search for and shows the hits, with the row the cursor is on now to come back to. Returns a menu_return value.
+		int startSearch(const std::string &row, int position);
+		//!Shows the list again as it was before the search
+		void endSearch();
+		//!Checks what the user wants to search for before the input closes
+		bool hasHits(const std::string &text, std::string &reason);
+
+		/*!
+		* Puts the cursor on the row with this name. If the menu does not have it any more, the cursor
+		* goes to the row that took its place, or else to the last one before it.
+		*/
+		void setCursor(const std::string &name, int position);
 
 		typedef enum
 		{
@@ -210,15 +233,42 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 		bool isGoodPackage(std::string &package_name);
 		bool isPermittedPackage(std::string &package_name);
 
-		void showError(const char* local_msg, char* err_msg = NULL, const std::string &additional_text = std::string());
+		//!Shows what failed, with 'info' on the lines below it
+		void showError(const neutrino_locale_t what, const std::string &info);
+		//!Why the last command failed, as text for the user, or else 'cmd' if its output names no known reason
+		std::string getFailureInfo(const std::string &cmd = std::string()) const;
 		/*!
-		* After an install that opkg refused for unsatisfied dependencies: asks opkg in a dry run with the
-		* same options for its report and names the dependencies in a message. Returns whether it did.
+		* Names the unsatisfied dependencies in a message, from the output of a dry run that opkg ended for
+		* them. Returns whether the output names any.
 		*/
-		bool showUnsatisfiedDeps(const std::string &pkg_name, const std::string &opts);
+		bool showUnsatisfiedDeps(const std::string &output);
+		/*!
+		* After an install that ended with an error: tells the user if the package, given by its name or by
+		* the path of its file, was installed all the same. 'start' is when the install began. Returns
+		* whether the package was installed.
+		*/
+		bool showInstalledAnyway(const std::string &package, time_t start);
+		/*!
+		* Installs a package from the feeds by its name, or from a package file by its path, and tells the
+		* user if something went wrong. Called from the open menu only, which makes 'loadBox'. The packages in
+		* 'along' are installed by the same command and count as requested like the package itself.
+		*/
+		void installPackage(const std::string &pkg_name, std::string options = std::string(),
+			const opkgcompanions::Companions &along = opkgcompanions::Companions());
+		/*!
+		* Asks opkg in a dry run what it would make of a package file, given by its path, and sets the options
+		* its install needs. The output stays in 'terminal_str'.
+		*/
+		opkgfailure::Refusal tryFile(const std::string &file, std::string &options);
+		/*!
+		* Installs a package file. opkg may turn it down without an error and leave the installed version or
+		* take one of a feed, so a dry run comes first. The user is asked whether an older version is to be
+		* installed all the same, and told about any other reason. Returns whether the install ran.
+		*/
+		bool installFile(const std::string &file);
 		/*!
 		* What removing a package takes along, after the dependents opkg names for it and for each plugin
-		* taken along.
+		* taken along. A package the box needs that opkg would remove with them counts as one that needs it.
 		*/
 		opkgcompanions::Removal getRemoval(const std::string &pkg_name);
 		/*!
@@ -226,7 +276,8 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 		* recommend them. Returns whether the user agreed.
 		*/
 		bool askRemoval(const std::string &pkg_name, const opkgcompanions::Removal &removal);
-		int doUpdate();
+		//!Reads the package lists of the feeds anew. Whether an error is shown is up to 'show_error'.
+		void doUpdate(bool show_error);
 		void handleShellOutput(std::string* cur_line, int* res, bool* ok);
 
 		int num_updates;
@@ -237,16 +288,13 @@ class COPKGManager : public CMenuTarget, public COPKGManagerExtra
 		void setWizardMode(int mode) {is_wizard = mode;}
 		int exec(CMenuTarget* parent, const std::string &actionKey);
 		static bool hasOpkgSupport();
-		bool checkUpdates(bool show_progress = false);
-		int getNumUpdates();
-		void setUpdateCheckResult(bool enable_message = true);
 		/*!
-		* Installs a package from the feeds by its name, or from a package file by its path, and shows
-		* itself why it failed. Returns false if the install failed. The packages in 'along' are installed
-		* by the same command and count as requested like the package itself.
+		* Lets opkg fetch the package lists and reads them. Returns false without opkg, while another opkg
+		* holds its lock, and if pullPkgData() does; a list that could not be fetched makes no difference.
 		*/
-		bool installPackage(const std::string &pkg_name, std::string options = std::string(), bool force_configure = false,
-			const opkgcompanions::Companions &along = opkgcompanions::Companions());
+		bool checkUpdates();
+		int getNumUpdates();
+		void setUpdateCheckResult();
 
 		/*!
 		* Sorts the packages that keep opkg from removing a package:

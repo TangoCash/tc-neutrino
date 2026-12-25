@@ -69,6 +69,9 @@ CChannelEventList *CFollowScreenings::getFollowScreenings(void)
 				continue;
 			if (e->description != title)
 				continue;
+			// a search result lists other channels too, but the timers are for this one
+			if (epg_id && GET_CHANNEL_ID_FROM_EVENT_ID(e->eventID) != GET_CHANNEL_ID_FROM_EVENT_ID(epg_id))
+				continue;
 			followlist.push_back(*e);
 
 			if (followlist.size() == 1 && g_settings.timer_followscreenings == FOLLOWSCREENINGS_OFF)
@@ -94,6 +97,8 @@ int CFollowScreenings::exec(CMenuTarget* /*parent*/, const std::string & actionK
 				for (i = overlappingTimers.begin(); i != overlappingTimers.end(); i++)
 					if (i->eventType == CTimerd::TIMER_RECORD) {
 						if (channel_id == i->channel_id && e->startTime == i->epg_starttime) {
+							if (!askUserOnTimerRemoval(i->eventID, channel_id, e->eventID, e->startTime))
+								return menu_return::RETURN_REPAINT;
 							Timer.removeTimerEvent(i->eventID);
 							if (!forwarders.empty() && (followlist.size() > 1 || g_settings.timer_followscreenings == FOLLOWSCREENINGS_ALWAYS))
 								forwarders[ix]->iconName_Info_right = "";

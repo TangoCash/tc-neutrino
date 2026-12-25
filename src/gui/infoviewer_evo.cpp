@@ -944,11 +944,13 @@ void CInfoViewerEvo::setInfobarTimeout(int timeout_ext)
 	}
 }
 
-/* NI: fills the cached livestream info strings (_livestreamInfo1/_livestreamInfo2)
-   from the currently playing web/livestream source. This does not paint anything,
-   so it is also usable from the LCD/GLCD update paths, see init_livestreamInfo(). */
-void CInfoViewerEvo::initLiveStreamInfo()
+/* NI: reads the stream info of the web channel that plays. This does not paint
+   and touches no member, so the displays can call it from their threads. */
+void CInfoViewerEvo::getLivestreamInfo(std::string &info1, std::string &info2)
 {
+	info1.clear();
+	info2.clear();
+
 	CZapitChannel * cc = CZapit::getInstance()->GetCurrentChannel();
 	bool web_mode = (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webtv || CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webradio);
 	if (cc && web_mode)
@@ -1085,26 +1087,28 @@ void CInfoViewerEvo::initLiveStreamInfo()
 
 		}
 
-		if (livestreamInfo1 != _livestreamInfo1)
-			_livestreamInfo1 = livestreamInfo1;
-
-		if (livestreamInfo2 != _livestreamInfo2)
-			_livestreamInfo2 = livestreamInfo2;
+		info1 = livestreamInfo1;
+		info2 = livestreamInfo2;
 	}
 }
 
 bool CInfoViewerEvo::showLivestreamInfo()
 {
+	/* The number zap and the virtual zap show channels that do not play:
+	   the stream info is not theirs. */
+	if (zap_mode != IV_MODE_DEFAULT && current_channel_id != CZapit::getInstance()->GetCurrentChannelID())
+		return false;
+
 	bool web_mode = (CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webtv || CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_webradio);
 	if (web_mode && (info_CurrentNext.current_uniqueKey == 0 && info_CurrentNext.next_uniqueKey == 0))
 	{
-		std::string old_info1 = _livestreamInfo1;
-		std::string old_info2 = _livestreamInfo2;
+		std::string info1, info2;
+		getLivestreamInfo(info1, info2);
 
-		initLiveStreamInfo();
-
-		if (_livestreamInfo1 != old_info1 || _livestreamInfo2 != old_info2)
+		if (info1 != _livestreamInfo1 || info2 != _livestreamInfo2)
 		{
+			_livestreamInfo1 = info1;
+			_livestreamInfo2 = info2;
 			display_Info(_livestreamInfo1.c_str(), _livestreamInfo2.c_str(), false);
 			showButtons(true /*paintFooter*/);
 		}

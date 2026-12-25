@@ -31,6 +31,7 @@
 #include <global.h>
 #include <neutrino.h>
 
+#include <gui/infoclock.h>
 #include <gui/infoviewer.h>
 #include <gui/followscreenings.h>
 #include <gui/epgplus.h>
@@ -510,9 +511,10 @@ void EpgPlus::ChannelEntry::paint(bool isSelected, time_t _selectedTime)
 				break;
 		}
 #endif
-		if (this->channel->pname)
+		const std::string provider = CServiceManager::getInstance()->GetProviderName(this->channel);
+		if (!provider.empty())
 		{
-			this->footer->setBouquetChannelName(this->channel->pname, this->channel->getName());
+			this->footer->setBouquetChannelName(provider, this->channel->getName());
 		}
 		else
 		{
@@ -1113,6 +1115,9 @@ int EpgPlus::exec(CChannelList *pchannelList, int selectedChannelIndex, CBouquet
 				this->channelList = bouquetList->Bouquets[current_bouquet]->channelList;
 				this->channelListStartIndex = int (channelList->getSelectedChannelIndex() / maxNumberOfDisplayableEntries) * maxNumberOfDisplayableEntries;
 				g_InfoViewer->killTitle();
+				/* Taking the infobar down turns the clock on. Left running, it
+				   paints itself over the header of this view. */
+				CInfoClock::getInstance()->enableInfoClock(false);
 
 				int selectedChannelEntryIndex = this->channelList->getSelectedChannelIndex();
 				if (selectedChannelEntryIndex < this->channelList->getSize())
@@ -1629,8 +1634,8 @@ int EpgPlus::MenuOptionChooserSwitchSwapMode::exec(CMenuTarget *parent)
 
 struct CMenuOptionChooser::keyval menuOptionChooserSwitchViewModes[] =
 {
-	{ EpgPlus::ViewMode_Scroll, LOCALE_EPGPLUS_STRETCH_MODE },
-	{ EpgPlus::ViewMode_Stretch, LOCALE_EPGPLUS_SCROLL_MODE }
+	{ EpgPlus::ViewMode_Scroll, LOCALE_EPGPLUS_SCROLL_MODE },
+	{ EpgPlus::ViewMode_Stretch, LOCALE_EPGPLUS_STRETCH_MODE }
 };
 
 EpgPlus::MenuOptionChooserSwitchViewMode::MenuOptionChooserSwitchViewMode(EpgPlus *epgPlus)

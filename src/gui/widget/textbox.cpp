@@ -162,6 +162,7 @@ void CTextBox::initVar(void)
 	m_pcFontText  		= g_Font[SNeutrinoSettings::FONT_TYPE_EPG_INFO1];
 	m_nFontTextHeight 	= getFontTextHeight();
 	m_nMaxTextWidth		= 0;
+	m_nTextWidthLimit	= 0;
 	m_bg_painted		= false;
 
 	m_nNrOfPages 		= 1;
@@ -348,6 +349,7 @@ void CTextBox::refreshTextLineArray(void)
 	int aktWidth 		= 0;
 	int aktWordWidth 	= 0;
 	int lineBreakWidth 	= 0;
+	bool auto_break 	= false;
 
 	m_nNrOfNewLine 		= 0;
 
@@ -358,17 +360,18 @@ void CTextBox::refreshTextLineArray(void)
 	m_cLineArray.clear();
 	m_nNrOfLines = 0;
 
-	int MaxWidth = m_nMaxWidth - m_cFrameScrollRel.iWidth - 2*text_Hborder_width;
 	if( m_nMode & AUTO_WIDTH){
 		/* In case of autowidth, we calculate the max allowed width of the textbox */
-		lineBreakWidth = MaxWidth;
+		lineBreakWidth = m_nMaxWidth - m_cFrameScrollRel.iWidth - 2*text_Hborder_width;
 	}else{
 		/* If not autowidth, we just take the actuall textframe width */
-		lineBreakWidth = std::max(MaxWidth, m_cFrameTextRel.iWidth - 2*text_Hborder_width);
+		lineBreakWidth = m_cFrameTextRel.iWidth - 2*text_Hborder_width;
 	}
 
-	if(m_nMaxTextWidth)
-		lineBreakWidth = m_nMaxTextWidth - 2*text_Hborder_width;
+	/* The width handed over with the text is mostly that of the whole box, the
+	 * scroll bar included, so it may only make the lines shorter. */
+	if(m_nTextWidthLimit)
+		lineBreakWidth = std::min(lineBreakWidth, m_nTextWidthLimit - 2*text_Hborder_width);
 
 	//TRACE("[CTextBox] line %d: lineBreakWidth %d\n", __LINE__, lineBreakWidth);
 
@@ -418,15 +421,28 @@ void CTextBox::refreshTextLineArray(void)
 
 				if( (aktWidth + aktWordWidth) > lineBreakWidth && !(m_nMode & NO_AUTO_LINEBREAK))
 				{
-					/* we need a new line before we can continue */
-					m_cLineArray.push_back(aktLine);
-					//TRACE_1("  end line: %s\r\n", aktLine.c_str());
-					m_nNrOfLines++;
+					/* We need a new line before we can continue. A word too wide for an
+					 * empty line stays on it, the next one would not hold it either. */
+					if (!aktLine.empty())
+					{
+						m_cLineArray.push_back(aktLine);
+						//TRACE_1("  end line: %s\r\n", aktLine.c_str());
+						m_nNrOfLines++;
+						auto_break = true;
+					}
 					aktLine = "";
 					aktWidth = 0;
 
 					if(pos_prev >= TextChars)
 						loop = false;
+				}
+
+				/* blanks behind an automatic line break would indent the new line, and
+				 * without anything else it is not needed at all */
+				if (auto_break && aktLine.empty() && aktWord == " ")
+				{
+					aktWord.clear();
+					aktWordWidth = 0;
 				}
 
 				//add current word to current line
@@ -446,10 +462,14 @@ void CTextBox::refreshTextLineArray(void)
 					// current line ends with an carriage return, make new line
 					if ((pos < TextChars) && (m_cText[pos] == '\n'))
 						aktLine.erase(aktLine.size() - 1,1);
-					m_cLineArray.push_back(aktLine);
-					m_nNrOfLines++;
+					if (!auto_break || !aktLine.empty())
+					{
+						m_cLineArray.push_back(aktLine);
+						m_nNrOfLines++;
+					}
 					aktLine = "";
 					aktWidth = 0;
+					auto_break = false;
 					m_nNrOfNewLine++;
 					
 					if(pos_prev >= TextChars)
@@ -629,7 +649,11 @@ void CTextBox::refreshText(void)
 			if ((dx * dy) >0){
 // 				TRACE("[CTextBox]  [%s - %d] save bg for use as transparent background [%s]\n", __func__, __LINE__, m_cText.c_str());
 				m_bgpixbuf= new fb_pixel_t[dx * dy];
-				frameBuffer->SaveScreen(ax, ay, dx, dy, m_bgpixbuf);
+				/* There is no background to save while the frame buffer is off,
+				 * in standby for instance. The empty area would be put back over
+				 * the background that is painted after waking. */
+				if (!frameBuffer->SaveScreen(ax, ay, dx, dy, m_bgpixbuf))
+					clearScreenBuffer();
 			}
 		}
 	}
@@ -712,8 +736,6 @@ void CTextBox::refreshText(void)
 			x_center = m_cFrameTextRel.iWidth - m_cFrameTextRel.iX - 2*text_Hborder_width - m_pcFontText->getRenderWidth(tmpline, m_utf8_encoded);
 			if (m_nMode & CENTER)
 				x_center /= 2;
-			if (m_nMode & SCROLL)
-				x_center -= m_cFrameScrollRel.iWidth;
 		}
 		x_center = std::max(x_center, 0);
 
@@ -797,7 +819,7 @@ void CTextBox::refresh(void)
 bool CTextBox::setText(const std::string* newText, int max_width, bool force_repaint)
 {
 	//TRACE("[CTextBox]->SetText \r\n");
-	m_nMaxTextWidth = max_width;
+	m_nMaxTextWidth = m_nTextWidthLimit = max_width;
 	//reset text to force repaint the text, managed in hasChanged()
 	if (force_repaint)
 		m_old_cText = "";

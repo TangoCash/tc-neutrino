@@ -43,6 +43,8 @@
 #include <gui/pictureviewer.h>
 extern CPictureViewer * g_PicViewer;
 
+std::recursive_mutex CProgressBarCache::pbc_mutex;
+
 namespace {
 struct CProgressBarCacheCleanup {
 	~CProgressBarCacheCleanup()
@@ -147,6 +149,7 @@ void CProgressBar::initDimensions()
 
 void CProgressBarCache::pbcClear()
 {
+	std::lock_guard<std::recursive_mutex> lock(pbc_mutex);
 	for (std::vector<CProgressBarCache *>::iterator it = pbCache.begin(); it != pbCache.end(); ++it) {
 		delete (*it);
 		(*it) = NULL;
@@ -176,8 +179,13 @@ CProgressBarCache *CProgressBarCache::pbcLookup(int dy, int dx, int active_col, 
 
 void CProgressBarCache::pbcPaint(int x, int y, int pbc_active_width, int pbc_passive_width) const
 {
-	y += yoff;
 	static CFrameBuffer *frameBuffer = CFrameBuffer::getInstance();
+	/* The pixels go straight into the framebuffer memory, past the paint
+	   functions of CFrameBuffer, which do nothing while it is switched off. */
+	if (!frameBuffer->getActive())
+		return;
+
+	y += yoff;
 	unsigned int stride = frameBuffer->getStride() / (unsigned int)sizeof(fb_pixel_t);
 	fb_pixel_t *p = frameBuffer->getFrameBufferPointer() + y * stride + x;
 	int off = stride - pbc_width;
@@ -231,6 +239,10 @@ void CProgressBarCache::pbcPaintBoxRel(int x, int y, int dx, int dy, fb_pixel_t 
 
 void CProgressBarCache::pbcCreateBitmaps()
 {
+	/* nothing to paint, and the height is a divisor below */
+	if (pbc_width < 1 || pbc_height < 1)
+		return;
+
 	pbc_active = (fb_pixel_t *) calloc(1, pbc_width * pbc_height * sizeof(fb_pixel_t));
 	if (!pbc_active)
 		return;
@@ -280,6 +292,18 @@ void CProgressBarCache::pbcCreateBitmaps()
 	int yw = pbc_yellow * pbc_width / (100 * itemw);	/* how many POINTs yellow */
 	int gn = pbc_green  * pbc_width / (100 * itemw);	/* how many POINTs green */
 
+	/* On a very narrow bar no color gets a step of its own. The one with the
+	   largest share takes the first then: the loop below only adds to colors
+	   that have a step, and would run forever. */
+	if (!rd && !yw && !gn) {
+		if (pbc_green >= pbc_yellow && pbc_green >= pbc_red)
+			gn = 1;
+		else if (pbc_yellow >= pbc_red)
+			yw = 1;
+		else
+			rd = 1;
+	}
+
 	// fixup rounding errors
 	while ((rd + yw + gn) * itemw < pbc_width) {
 		if (gn)
@@ -315,7 +339,9 @@ void CProgressBarCache::pbcCreateBitmaps()
 		for (int j = 0; j < hcnt; j++, sh_y += itemh)
 			pbcPaintBoxRel(sh_x, sh_y, pointx, pointy, pbc_active, color);
 	}
-	int off = diff;
+	/* The green part starts with half of red removed. A yellow part of two
+	   or more steps ends with the same color, but there may be none. */
+	const int off = 255 / 2;
 	b = 0;
 	step = gn - yw - 1;
 	if (step < 1)
@@ -389,8 +415,13 @@ void CProgressBar::paintProgress(const bool &do_save_bg)
 		paintInit(false);
 		return;
 	}
-	if (pb_type == PB_TIMESCALE)
+	if (pb_type == PB_TIMESCALE) {
 		setRgb(g_settings.theme.progressbar_timescale_red, g_settings.theme.progressbar_timescale_green, g_settings.theme.progressbar_timescale_yellow);
+		/* a theme file can hold any number, the menu offers 0 to 100 */
+		pb_red = std::max(0, std::min(pb_red, 100));
+		pb_yellow = std::max(0, std::min(pb_yellow, 100));
+		pb_green = std::max(0, std::min(pb_green, 100));
+	}
 
 	if (!pb_red && !pb_yellow && !pb_green)
 		pb_green = 1;
@@ -421,7 +452,8 @@ void CProgressBar::paintProgress(const bool &do_save_bg)
 				is_painted = true;
 			}
 			else {
-			CProgressBarCache *pbc = CProgressBarCache::pbcLookup(pb_height, pb_max_width, pb_active_col, pb_passive_col, *pb_design, pb_invert, *pb_gradient, pb_red, pb_yellow, pb_green);
+				std::lock_guard<std::recursive_mutex> lock(CProgressBarCache::pbc_mutex);
+			CProgressBarCache *pbc = CProgressBarCache::pbcLookup(pb_height, pb_max_width, pb_active_col, pb_passive_col, *pb_design, pb_invert, *pb_gradient, pb_red, pb_green, pb_yellow);
 			if (pbc)
 				pbc->pbcPaint(pb_x, pb_y, pb_active_width, pb_passive_width);
 			is_painted = true;

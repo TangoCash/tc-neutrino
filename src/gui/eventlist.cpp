@@ -487,36 +487,39 @@ int CEventList::exec(const t_channel_id channel_id, const std::string& channelna
 				CTimerd::CTimerEventTypes etype = isScheduled(evtlist[selected].channelID, &evtlist[selected], &tID);
 				if(etype == CTimerd::TIMER_RECORD) //remove timer event 
 				{
-					g_Timerd->removeTimerEvent(tID);
-					UpdateTimerList();
+					if (askUserOnTimerRemoval(tID, evtlist[selected].channelID, evtlist[selected].eventID, evtlist[selected].startTime))
+					{
+						g_Timerd->removeTimerEvent(tID);
+						UpdateTimerList();
+					}
 					paint(evtlist[selected].channelID);
 					paintFoot(evtlist[selected].channelID);
 					continue;
 				}
-				std::string recDir = g_settings.network_nfs_recordingdir;
+				// empty: the timer records to the default folder
+				std::string recDir;
+				bool doRecord = true;
 				if (g_settings.recording_choose_direct_rec_dir)
 				{
 					int id = -1;
-					CMountChooser recDirs(LOCALE_TIMERLIST_RECORDING_DIR,NEUTRINO_ICON_SETTINGS,&id,NULL,g_settings.network_nfs_recordingdir.c_str());
+					CMountChooser recDirs(LOCALE_TIMERLIST_RECORDING_DIR,NEUTRINO_ICON_SETTINGS,&id,g_settings.network_nfs_recordingdir.c_str());
 					if (recDirs.hasItem())
 					{
 						hide();
 						recDirs.exec(NULL,"");
 						paint(evtlist[selected].channelID);
 						timeoutEnd = CRCInput::calcTimeoutEnd(timeout);
-					} 
+						if (id != -1)
+							recDir = g_settings.network_nfs[id].local_dir;
+						else
+							doRecord = false;
+					}
 					else
 					{
 						printf("[CEventList] no network devices available\n");
 					}
-					
-					if (id != -1)
-						recDir = g_settings.network_nfs[id].local_dir;
-					else
-						recDir = "";
 				}
-				bool doRecord = true;
-				if (g_settings.recording_already_found_check)
+				if (doRecord && g_settings.recording_already_found_check)
 				{
 					CHintBox loadBox(LOCALE_RECORDING_ALREADY_FOUND_CHECK, LOCALE_MOVIEBROWSER_SCAN_FOR_MOVIES);
 					loadBox.paint();
@@ -533,12 +536,12 @@ int CEventList::exec(const t_channel_id channel_id, const std::string& channelna
 					}
 				}
 				t_channel_id used_id = IS_WEBCHAN(channel_id) ? channel_id : evtlist[selected].channelID;
-				if (!recDir.empty() && doRecord) //add/remove recording timer events and check/warn for conflicts
+				if (doRecord) //add/remove recording timer events and check/warn for conflicts
 				{
 					CFollowScreenings m(used_id,
 						evtlist[selected].startTime,
 						evtlist[selected].startTime + evtlist[selected].duration,
-						evtlist[selected].description, evtlist[selected].eventID, TIMERD_APIDS_CONF, true, "", &evtlist, false);
+						evtlist[selected].description, evtlist[selected].eventID, TIMERD_APIDS_CONF, true, recDir, &evtlist, false);
 					m.exec(NULL, "");
 					timeoutEnd = CRCInput::calcTimeoutEnd(timeout);
 				}
@@ -1431,7 +1434,8 @@ int CEventFinderMenu::exec(CMenuTarget* parent, const std::string &actionkey)
 	for (int i = 0; i < g_settings.epg_search_history_size; i++, ++it){
 		if((*it)== actionkey){
 			*m_search_keyword = actionkey;
-			g_RCInput->postMsg((neutrino_msg_t) CRCInput::RC_blue, 0);
+			// the key of "start search" in the menu below this one
+			g_RCInput->postMsg((neutrino_msg_t) CRCInput::RC_green, 0);
 			return menu_return::RETURN_EXIT;
 		}
 	}

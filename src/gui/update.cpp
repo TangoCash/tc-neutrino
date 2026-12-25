@@ -653,8 +653,7 @@ int CFlashUpdate::exec(CMenuTarget *parent, const std::string &actionKey)
 
 		showLocalStatus(33);
 		// get active partition
-		char c[2] = {0};
-		sprintf(c, "%d", getActivePartition());
+		const int active_partition = getActivePartition();
 
 		// select partition
 		int selected = 0;
@@ -666,7 +665,7 @@ int CFlashUpdate::exec(CMenuTarget *parent, const std::string &actionKey)
 
 		for (int i = 1; i < 4 + 1; i++)
 		{
-			bool active = !strcmp(c, to_string(i).c_str());
+			bool active = (i == active_partition);
 			bool enable = true;
 			std::string m_title = "Partition " + to_string(i);
 #if BOXMODEL_VUPLUS_ARM
@@ -690,7 +689,7 @@ int CFlashUpdate::exec(CMenuTarget *parent, const std::string &actionKey)
 		int restart = CMsgBox::mbNo;
 
 		std::string ofgwrite_options("");
-		if (selected > 0 && strcmp(c, to_string(selected).c_str()))
+		if (selected > 0 && selected != active_partition)
 		{
 			flashing = true;
 			// align ofgwrite options
@@ -702,7 +701,7 @@ int CFlashUpdate::exec(CMenuTarget *parent, const std::string &actionKey)
 			   the box starts once ofgwrite has written it, not before. */
 			restart = ShowMsg(LOCALE_MESSAGEBOX_INFO, LOCALE_FLASHUPDATE_START_SELECTED_PARTITION, CMsgBox::mbrYes, CMsgBox::mbYes | CMsgBox::mbNo, NEUTRINO_ICON_UPDATE);
 		}
-		else if (selected > 0 && strcmp(c, to_string(selected).c_str()) == 0)
+		else if (selected > 0)
 		{
 			flashing = true;
 			ofgwrite_options = "-m" + to_string(selected);
@@ -740,8 +739,8 @@ int CFlashUpdate::exec(CMenuTarget *parent, const std::string &actionKey)
 
 		if (flash_res != 0)
 		{
-			/* Nothing was switched: the box goes on starting the partition
-			   it runs, also after a reboot. */
+			/* The box goes on starting the partition it was set to
+			   before, which may be another one than it runs now. */
 			unlink("/tmp/.flash.start");
 			char errmsg[512];
 			snprintf(errmsg, sizeof(errmsg), g_Locale->getText(LOCALE_FLASHUPDATE_OFGWRITE_FAILED), selected, flash_res);

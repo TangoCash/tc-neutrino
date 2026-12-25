@@ -43,6 +43,8 @@ class CCDraw : public COSDFader, public CComponentsSignals, public CCTypes
 	protected:
 		///pixel buffer handling, returns pixel buffer depends of given parameters
 		fb_pixel_t* getScreen(int ax, int ay, int dx, int dy) const;
+		///returns what is on screen where the passed layer was just painted, for use as paint cache, NULL while the frame buffer is off
+		fb_pixel_t* getPaintCache(const cc_fbdata_t& fbdata) const;
 		///returns screen data as screen_data_t
 		cc_screen_data_t getScreenData(const int& ax, const int& ay, const int& dx, const int& dy);
 		cc_screen_data_t cc_scrdata;
@@ -359,10 +361,12 @@ class CCDraw : public COSDFader, public CComponentsSignals, public CCTypes
 		/**paint item with blink effect
 		 * This should work with all cc item types.
 		 *
-		 * @return bool			returns true if effect is successful started
+		 * @return bool			returns true if the timer runs already, false before it is started
 		 *
 		 * @param[in] CComponentsTimer*	pointer to timer object, Note: This object must be created and distroy outside
 		 * 				of this methode.
+		 * 				Start the timer after this call: its thread works on the slots of the signal
+		 * 				each time it fires.
 		 * @see				overloaded version of paintBlink()
 		*/
 		bool paintBlink(CComponentsTimer* Timer);

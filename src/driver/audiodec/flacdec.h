@@ -42,7 +42,7 @@ class CFlacDec : public CBaseDec
 
 public:
 	static CFlacDec* getInstance();
-	virtual RetCode Decoder(FILE *, const int, State* const, CAudioMetaData*, time_t* const, unsigned int* const);
+	virtual RetCode Decoder(FILE *, const int, SharedState* const, CAudioMetaData*, time_t* const, unsigned int* const);
 	bool GetMetaData(FILE *in, const bool nice, CAudioMetaData* m);
 	CFlacDec(){ mMetadata = NULL; };
 
@@ -54,7 +54,7 @@ public:
 	unsigned int mSampleRate;
 	unsigned long mBytes;
 	unsigned int mBps;
-	unsigned int mSamplesProcessed;
+	FLAC__uint64 mSamplesProcessed;
 	unsigned int mBuffersize;
 	unsigned long mTotalSamples;
 	unsigned int mLengthInMsec;
@@ -69,7 +69,7 @@ private:
 	void ParseUserComments(FLAC__StreamMetadata_VorbisComment*, CAudioMetaData*);
 	bool Open(FILE*, FLAC__StreamDecoder*);
 	void SetMetaData(FLAC__StreamMetadata*, CAudioMetaData*);
-	State* mState;
+	SharedState* mState;
 	bool mSeekable;
 	time_t* mTimePlayed;
 };

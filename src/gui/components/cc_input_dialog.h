@@ -52,19 +52,18 @@ class CCInputDialogBase : public CMenuTarget, public CComponentsWindow
 	protected:
 		/**
 		 * Builds only what CComponentsWindow builds itself. Header
-		 * buttons, colours and shadow follow in prepareWindow(), at the
-		 * first open: menus build their input dialogs in dozens - the
-		 * movie browser's bookmark menu three per bookmark - and most
-		 * of them are never opened.
+		 * buttons, colours and shadow follow in prepareWindow(), when
+		 * the dialog opens: menus build their input dialogs in dozens -
+		 * the movie browser's bookmark menu three per bookmark - and
+		 * most of them are never opened.
 		 */
 		CCInputDialogBase(const int &w,
 			const int &h,
 			const std::string &caption,
 			const std::string &icon_name);
 
-		///finishes the window; once, before it is first laid out or painted
+		///gives the window the look of the current theme; before the layout of every open
 		void prepareWindow();
-		bool idb_prepared;
 
 		///applies header, body and footer colours; call again after every Refresh()
 		void applyDialogStyle();
@@ -78,6 +77,9 @@ class CCInputDialogBase : public CMenuTarget, public CComponentsWindow
 		 * where a derived class is not there yet to be asked.
 		 */
 		std::vector<button_label_cc> idb_extra_buttons;
+
+		///caption of the red key; LOCALE_STRINGINPUT_SAVE unless a dialog sets another
+		neutrino_locale_t idb_save_locale;
 
 		///returns the button_result_t a key belongs to, or -1 if no button claims it
 		int sendButtonKey(neutrino_msg_t msg);
@@ -182,6 +184,7 @@ class CCTextInputDialog : public CCInputDialogBase
 		bool cid_allow_empty;
 		bool cid_saved;
 		size_t cid_max_chars;
+		size_t cid_field_chars;
 		CCInputBuffer::input_filter_mode_t cid_filter_mode;
 		sigc::slot<bool, const std::string &, std::string &> cid_validator;
 		fb_pixel_t cid_field_col_text;
@@ -194,6 +197,8 @@ class CCTextInputDialog : public CCInputDialogBase
 		void initDialogItems();
 		void createKeyboard();
 		void layoutDialogItems();
+		///x and width of the field in a body of body_w, see setFieldChars()
+		void getFieldGeometry(const int body_w, Font *font, int &field_x, int &field_w) const;
 		void syncDialogState();
 		std::string getFieldFontReference() const;
 		std::string getVisibleHintText() const;
@@ -205,8 +210,8 @@ class CCTextInputDialog : public CCInputDialogBase
 		void setFieldFocus(const bool &focused);
 		bool confirmDiscard();
 		bool save();
-		///builds window, items and footer at the first open
-		void ensureBuilt();
+		///readies window, items and footer for an open; the items are built at the first one
+		void prepareDialog();
 		void applyHookResult(int hook, bool &loop, int &res);
 		int getTimeoutSec() const;
 
@@ -264,6 +269,17 @@ class CCTextInputDialog : public CCInputDialogBase
 		void resetFieldColors();
 		///replaces the buttons appended behind the shared four
 		void setExtraFooterButtons(const std::vector<button_label_cc> &buttons);
+		///replaces the caption of the red key; what the key does stays the same
+		void setSaveButtonText(const neutrino_locale_t text);
+		/**
+		 * Narrows the field for an entry of known length such as a PIN:
+		 * room for chars digits, or stars of a hidden entry, never more
+		 * than the body offers. Its left edge stays where it is. 0, the
+		 * default, lets it span the body; so do a placeholder, text of
+		 * its own, and a keyboard below it, which takes the field's
+		 * width.
+		 */
+		void setFieldChars(size_t chars);
 		void refreshField();
 		void clearInlineError();
 		void showInlineError(const std::string &text);

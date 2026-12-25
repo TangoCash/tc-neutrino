@@ -185,9 +185,25 @@ int CMovieBrowser::exec(CMenuTarget* parent, const std::string & actionKey)
 
 		for (unsigned int i = 0; i< current_list->size();i++)
 		{
-			if (!((*current_list)[i]->parentalLockAge != 0 && movieInfoUpdateAllIfDestEmptyOnly == true) &&
+			if (!(!(*current_list)[i]->epgTitle.empty() && movieInfoUpdateAllIfDestEmptyOnly == true) &&
 					movieInfoUpdateAll[MB_INFO_TITLE])
+				(*current_list)[i]->epgTitle = m_movieSelectionHandler->epgTitle;
+
+			if (!(!(*current_list)[i]->epgInfo1.empty() && movieInfoUpdateAllIfDestEmptyOnly == true) &&
+					movieInfoUpdateAll[MB_INFO_INFO1])
+				(*current_list)[i]->epgInfo1 = m_movieSelectionHandler->epgInfo1;
+
+			if (!((*current_list)[i]->parentalLockAge != 0 && movieInfoUpdateAllIfDestEmptyOnly == true) &&
+					movieInfoUpdateAll[MB_INFO_PARENTAL_LOCKAGE])
 				(*current_list)[i]->parentalLockAge = m_movieSelectionHandler->parentalLockAge;
+
+			if (!((*current_list)[i]->productionDate != 0 && movieInfoUpdateAllIfDestEmptyOnly == true) &&
+					movieInfoUpdateAll[MB_INFO_PRODDATE])
+				(*current_list)[i]->productionDate = m_movieSelectionHandler->productionDate;
+
+			if (!((*current_list)[i]->length != 0 && movieInfoUpdateAllIfDestEmptyOnly == true) &&
+					movieInfoUpdateAll[MB_INFO_LENGTH])
+				(*current_list)[i]->length = m_movieSelectionHandler->length;
 
 			if (!(!(*current_list)[i]->serieName.empty() && movieInfoUpdateAllIfDestEmptyOnly == true) &&
 					movieInfoUpdateAll[MB_INFO_SERIE])
@@ -216,8 +232,8 @@ int CMovieBrowser::exec(CMenuTarget* parent, const std::string & actionKey)
 	}
 	else if (actionKey == "reload_movie_info")
 	{
+		// the menu still covers the browser: showMenu() refreshes it on leaving
 		loadMovies(false);
-		updateMovieSelection();
 	}
 	else if (actionKey == "run")
 	{
@@ -269,8 +285,8 @@ int CMovieBrowser::exec(CMenuTarget* parent, const std::string & actionKey)
 			//g_RCInput->clearRCMsg();
 			if (res == 0)
 				ShowMsg(LOCALE_MESSAGEBOX_ERROR, LOCALE_MOVIEBROWSER_COPY_FAILED, CMsgBox::mbrCancel, CMsgBox::mbCancel, NEUTRINO_ICON_ERROR);
-			else
-				m_doLoadMovies = true;
+			// also after a failure: copies made before it stay
+			m_doLoadMovies = true;
 			m_doRefresh = true;
 		}
 	}

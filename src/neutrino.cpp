@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <fcntl.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -177,6 +178,7 @@
 #include <system/settings.h>
 #include <system/helpers.h>
 #include <system/proc_tools.h>
+#include <system/stopsignal.h>
 #include <system/sysload.h>
 
 #include <timerdclient/timerdclient.h>
@@ -234,10 +236,6 @@ t_channel_id standby_channel_id = 0;
 //NEW
 static pthread_t timer_thread;
 static bool timerd_thread_started = false;
-/* set once teardown (ExitRun/stop_daemons) has started; checked by sighandler()
-   so a SIGTERM/SIGINT arriving during shutdown cannot run the teardown twice
-   and double-delete the singletons */
-static volatile sig_atomic_t shutdown_in_progress = 0;
 extern void *timerd_main_thread(void *data);
 
 //#define DISABLE_SECTIONSD
@@ -320,8 +318,6 @@ CNeutrinoApp::CNeutrinoApp()
 	activeList		= -1;
 	TVchannelList		= NULL;
 	RADIOchannelList	= NULL;
-	skipShutdownTimer	= false;
-	skipSleepTimer		= false;
 	lockStandbyCall         = false;
 	top_level_msg           = false;
 	plugins_reload_pending  = false;
@@ -1185,16 +1181,7 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	setSettingsText(g_settings.softupdate_proxyusername, configfile.getString("softupdate_proxyusername", ""));
 	setSettingsText(g_settings.softupdate_proxypassword, configfile.getString("softupdate_proxypassword", ""));
 
-	if (g_settings.softupdate_proxyserver.empty())
-		unsetenv("http_proxy");
-	else
-	{
-		std::string proxy = "http://";
-		if (!g_settings.softupdate_proxyusername.empty())
-			proxy += g_settings.softupdate_proxyusername + ":" + g_settings.softupdate_proxypassword + "@";
-		proxy += g_settings.softupdate_proxyserver;
-		setenv("http_proxy", proxy.c_str(), 1);
-	}
+	exportProxySettings();
 
 	g_settings.flashupdate_createimage_add_env = configfile.getInt32("flashupdate_createimage_add_env", 0);
 	g_settings.flashupdate_createimage_add_kernel = configfile.getInt32("flashupdate_createimage_add_kernel", 1);
@@ -1207,6 +1194,7 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	setSettingsText(g_settings.backup_dir, configfile.getString("backup_dir", TARGET_ROOT "/media"));
 	setSettingsText(g_settings.update_dir, configfile.getString("update_dir", "/tmp"));
 	setSettingsText(g_settings.update_dir_opkg, configfile.getString("update_dir_opkg", g_settings.update_dir));
+	setSettingsText(g_settings.opkg_category, configfile.getString("opkg_category", ""));
 
 	// parentallock
 	if (!parentallocked)
@@ -2186,6 +2174,7 @@ void CNeutrinoApp::saveSetup(const char *fname)
 	configfile.setString("backup_dir", g_settings.backup_dir);
 	configfile.setString("update_dir", g_settings.update_dir);
 	configfile.setString("update_dir_opkg", g_settings.update_dir_opkg);
+	configfile.setString("opkg_category", g_settings.opkg_category);
 
 	// parentallock
 	configfile.setInt32("parentallock_prompt", g_settings.parentallock_prompt);
@@ -3918,6 +3907,9 @@ TIMER_START();
 
 	ZapStart_arg.osd_resolution = g_settings.osd_resolution;
 
+	// nothing runs yet that has something to save
+	if (stopsignal::pending())
+		_exit(CNeutrinoApp::EXIT_NORMAL);
 	/* create decoders, read channels */
 	bool zapit_init = CZapit::getInstance()->Start(&ZapStart_arg);
 	//get zapit config for writeChannelsNames
@@ -4130,6 +4122,9 @@ TIMER_START();
 	g_CamHandler = new CCAMMenuHandler();
 	g_CamHandler->init();
 
+	// stop_daemons() has all it takes down
+	stopsignal::ready();
+
 	/* The two causes deserve different words, and they are no longer the same
 	 * question: the PC build brings zapit up even without a tuner, so a
 	 * missing tuner has to be reported on its own rather than as a zapit
@@ -4174,6 +4169,7 @@ TIMER_START();
 	}
 	dprintf(DEBUG_NORMAL, "had to wait %" PRId64 " ms for timerd start...\n", time_monotonic_ms() - timerd_wait);
 	InitTimerdClient();
+	stopsignal::checkpoint();
 
 	// volume
 	if (g_settings.show_mute_icon && g_settings.current_volume == 0)
@@ -4221,6 +4217,7 @@ TIMER_START();
 
 	bootstatus->step(100, "zapping");
 	InitZapper();
+	stopsignal::checkpoint();
 
 	delete bootstatus; // InitZapper also displays a hintbox
 
@@ -4273,6 +4270,7 @@ TIMER_STOP("################################## after all #######################
 	}
 #endif
 
+	stopsignal::checkpoint();
 	RealRun();
 	ExitRun(g_info.hw_caps->can_shutdown);
 
@@ -4290,7 +4288,9 @@ void CNeutrinoApp::quickZap(int msg)
 	else
 		ret = channelList->quickZap(msg);
 	if (!ret) {
+		InfoClock->enableInfoClock(false);
 		res = channelList->showLiveBouquet(g_settings.key_zaphistory);
+		InfoClock->enableInfoClock(true);
 		StartSubtitles(res < 0);
 	}
 }
@@ -4608,7 +4608,9 @@ void CNeutrinoApp::RealRun()
 					CRecordManager::getInstance()->exec(NULL, "Record");
 			}
 			else if ((mode == NeutrinoModes::mode_webtv) && msg == (neutrino_msg_t) g_settings.mpkey_subtitle) {
+				InfoClock->enableInfoClock(false);
 				CMoviePlayerGui::getInstance(true).selectSubtitle();
+				InfoClock->enableInfoClock(true);
 			}
 			/* after sensitive key bind, check user menu */
 			else if (usermenu.showUserMenu(msg)) {
@@ -4697,15 +4699,23 @@ void CNeutrinoApp::RealRun()
 				}
 			}
 			else if( msg == CRCInput::RC_stop) {
+				InfoClock->enableInfoClock(false);
+
 				StopSubtitles();
 				CRecordManager::getInstance()->exec(NULL, "Stop_record");
+				InfoClock->enableInfoClock(true);
+
 				StartSubtitles();
 			}
 			else if (msg == CRCInput::RC_audio)
 			{
+				InfoClock->enableInfoClock(false);
+
 				StopSubtitles();
 				CAudioSelectMenuHandler as;
 				as.exec(NULL, "-1");
+				InfoClock->enableInfoClock(true);
+
 				StartSubtitles();
 			}
 			else if( msg == CRCInput::RC_video || msg == CRCInput::RC_play || msg == CRCInput::RC_playpause || msg == CRCInput::RC_pvr)
@@ -4735,8 +4745,10 @@ void CNeutrinoApp::RealRun()
 			}
 			else if (msg == CRCInput::RC_timer || msg == CRCInput::RC_program)
 			{
+				InfoClock->enableInfoClock(false);
 				CTimerList Timerlist;
 				Timerlist.exec(NULL, "");
+				InfoClock->enableInfoClock(true);
 			}
 			else if (msg == CRCInput::RC_aux)
 				AVInputMode(true);
@@ -5415,9 +5427,6 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		}
 	}
 	if ((msg == NeutrinoMessages::EVT_TIMER)) {
-		// web radio's spectrum
-		if (CAudioView::getInstance()->handleTimer(data))
-			return messages_return::handled;
 		if(data == scrambled_timer) {
 			scrambled_timer = 0;
 			if(g_settings.scrambled_message && videoDecoder->getBlank() && videoDecoder->getPlayState()) {
@@ -5505,6 +5514,13 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	}
 
 	/* ================================== KEYS ================================================ */
+	/* RC_nokey is not a key: a window puts it in place of one it has used up
+	   or ignores. The settings store the same value for a function without a
+	   key, and the comparisons below would take the message for that
+	   function. */
+	if (msg == CRCInput::RC_nokey)
+		return messages_return::handled;
+
 	if (msg == (neutrino_msg_t) g_settings.key_standby_off_add && mode == NeutrinoModes::mode_standby)
 		msg = CRCInput::RC_standby_off;
 
@@ -5814,6 +5830,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			if (rec_mode == CRecordManager::RECMODE_OFF || rec_mode == CRecordManager::RECMODE_TSHIFT)
 				CRecordManager::getInstance()->Record(live_channel_id);
 			delete[] (unsigned char*) data;
+			standbyToStandby();
 			return messages_return::handled;
 		}
 		if(mode == NeutrinoModes::mode_standby){
@@ -5851,6 +5868,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		}
 
 		delete[] (unsigned char*) data;
+		/* Zapit was woken for the recording. One that did not start has no
+		   end that would put it back to sleep. */
+		standbyToStandby();
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::RECORD_STOP) {
@@ -5860,6 +5880,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		autoshift = CRecordManager::getInstance()->TimeshiftOnly();
 
 		delete[] (unsigned char*) data;
+		/* The end of one tries the next that waits for a tuner, and wakes
+		   zapit for it, as RECORD_START does. */
+		standbyToStandby();
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_START_TIMESHIFT) {
@@ -6014,8 +6037,13 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::ANNOUNCE_SLEEPTIMER) {
-		if( mode != NeutrinoModes::mode_avinput && mode != NeutrinoModes::mode_standby)
-			skipSleepTimer = (ShowMsg(LOCALE_MESSAGEBOX_INFO, g_settings.shutdown_real ? LOCALE_SHUTDOWNTIMER_ANNOUNCE:LOCALE_SLEEPTIMERBOX_ANNOUNCE,CMsgBox::mbrNo, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 450, 30, true) == CMsgBox::mbrYes);
+		if( mode != NeutrinoModes::mode_avinput && mode != NeutrinoModes::mode_standby) {
+			/* Called off in the timer itself: a film, the audio player or an
+			   open list ends as soon as it sees the message. One that goes off
+			   while the question is open is carried out under it. */
+			if (ShowMsg(LOCALE_MESSAGEBOX_INFO, g_settings.shutdown_real ? LOCALE_SHUTDOWNTIMER_ANNOUNCE:LOCALE_SLEEPTIMERBOX_ANNOUNCE,CMsgBox::mbrNo, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 450, 30, true) == CMsgBox::mbrYes)
+				CTimerManager::getInstance()->callOff(CTimerd::TIMER_SLEEPTIMER);
+		}
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::SLEEPTIMER) {
@@ -6026,16 +6054,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		else if(data) {//INACTIVITY SLEEPTIMER
 			int msgbox = ShowMsg(LOCALE_MESSAGEBOX_INFO, g_settings.shutdown_real ? LOCALE_SHUTDOWNTIMER_ANNOUNCE:LOCALE_SLEEPTIMERBOX_ANNOUNCE,
 				      CMsgBox::mbrCancel, CMsgBox::mbCancel, NULL, 450, 60);
-			skipShutdownTimer = !(msgbox & CMsgBox::mbrTimeout);
-			if(skipShutdownTimer) {
+			if (!(msgbox & CMsgBox::mbrTimeout)) {
 				printf("NeutrinoMessages::INACTIVITY SLEEPTIMER: skipping\n");
-				skipShutdownTimer = false;
-				return messages_return::handled;
-			}
-		}else{ //MAIN-MENU SLEEPTIMER
-			if(skipSleepTimer) {
-				printf("NeutrinoMessages::SLEEPTIMER: skipping\n");
-				skipSleepTimer = false;
 				return messages_return::handled;
 			}
 		}
@@ -6124,17 +6144,19 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::ANNOUNCE_SHUTDOWN) {
-		if( mode != NeutrinoModes::mode_avinput )
-			skipShutdownTimer = (ShowMsg(LOCALE_MESSAGEBOX_INFO, LOCALE_SHUTDOWNTIMER_ANNOUNCE, CMsgBox::mbrNo, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 450, 30) == CMsgBox::mbrYes);
+		if( mode != NeutrinoModes::mode_avinput ) {
+			if (ShowMsg(LOCALE_MESSAGEBOX_INFO, LOCALE_SHUTDOWNTIMER_ANNOUNCE, CMsgBox::mbrNo, CMsgBox::mbYes | CMsgBox::mbNo, NULL, 450, 30) == CMsgBox::mbrYes)
+				CTimerManager::getInstance()->callOff(CTimerd::TIMER_SHUTDOWN);
+		}
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::SHUTDOWN ) {
-		if(CStreamManager::getInstance()->StreamStatus())
-			skipShutdownTimer = true;
+		if (CStreamManager::getInstance()->StreamStatus())
+			return messages_return::handled;
 		// Hardening: keep box in soft-standby (recording-capable) instead of
 		// deep-standby while a recording is running or a record timer is pending.
 		// Resolves automatically once nothing is pending (see tryDeferredDeepStandby).
-		if (!skipShutdownTimer && g_info.hw_caps->can_shutdown &&
+		if (g_info.hw_caps->can_shutdown &&
 		    g_settings.shutdown_block_while_recording && hasPendingRecording()) {
 			deferred_deepstandby = true;
 			if (!deferred_recheck_timer)
@@ -6143,12 +6165,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 				standbyMode(true);
 			return messages_return::handled;
 		}
-		if(!skipShutdownTimer) {
-			ExitRun(g_info.hw_caps->can_shutdown);
-		}
-		else {
-			skipShutdownTimer=false;
-		}
+		ExitRun(g_info.hw_caps->can_shutdown);
 		return messages_return::handled;
 	}
 	else if( msg == NeutrinoMessages::RESTART ) {
@@ -6563,7 +6580,7 @@ void CNeutrinoApp::ExitRun(int exit_code)
 	if (!do_exiting)
 		return;
 
-	shutdown_in_progress = 1;
+	stopsignal::begin();
 
 	/* From here on no change of the bouquets over the network and no new edit
 	   at the box is let in, and a writer that waits for the channel daemon to
@@ -6741,6 +6758,10 @@ void CNeutrinoApp::ExitRun(int exit_code)
 			perror("fopen /tmp/.timer");
 	}
 
+	/* Hand the follow-up action to the start script through the action file,
+	 * ahead of what is only freed below: a fault there does not lose it. */
+	write_exit_action(exit_code);
+
 	{
 		// A thread that keeps a bouquet hold may be posting to it (postRebuild).
 		OpenThreads::ScopedLock<OpenThreads::Mutex> hold(inputPostLock());
@@ -6753,6 +6774,8 @@ void CNeutrinoApp::ExitRun(int exit_code)
 
 	delete CVFD::getInstance();
 	delete SHTDCNT::getInstance();
+	// ahead of the framebuffer, which the parts of the GUI use as they go
+	Cleanup();
 	stop_video();
 
 #ifdef ENABLE_GRAPHLCD
@@ -6760,12 +6783,9 @@ void CNeutrinoApp::ExitRun(int exit_code)
 		cGLCD::SetBrightness(0);
 #endif
 
-	Cleanup();
-
-	/* Hand the follow-up action to the start script through the action file. In
-	 * posix mode a clean shutdown then returns 0; a real error (EXIT_ERROR) or an
-	 * unknown code keeps its non-zero status in both modes. */
-	write_exit_action(exit_code);
+	/* The action file names the follow-up action, so in posix mode a clean
+	 * shutdown returns 0; a real error (EXIT_ERROR) or an unknown code keeps its
+	 * non-zero status in both modes. */
 	int status = exit_code;
 	if (!legacy_exit_codes() && exit_action_name(exit_code) != NULL)
 		status = CNeutrinoApp::EXIT_NORMAL;
@@ -7140,9 +7160,6 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 		coreapi::holdVfdBacklight(true);
 		coreapi::cecStandby(true);
 
-		InfoClock->enableInfoClock(false);
-		InfoIcons->enableInfoIcons(false); // InfoIcons
-
 		//remember tuned channel-id
 		standby_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 
@@ -7171,6 +7188,9 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 
 		if (g_InfoViewer->is_visible)
 			g_InfoViewer->killTitle();
+		// Not earlier: closing the infobar switches the clock on.
+		InfoClock->enableInfoClock(false);
+		InfoIcons->enableInfoIcons(false); // InfoIcons
 		/* paintBackground paints the mute icon back after clearing the
 		   screen, and the screen is frozen right after it, so a muted box
 		   kept showing the icon in standby. Off while in standby, as the
@@ -7658,6 +7678,7 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 		if (recordingstatus)
 			DisplayErrorMessage(g_Locale->getText(LOCALE_SERVICEMENU_RESTART_REFUSED_RECORDING));
 		else {
+			stopsignal::begin();
 			CHint * hint = new CHint(LOCALE_SERVICEMENU_RESTART_HINT);
 			hint->paint();
 
@@ -7700,8 +7721,10 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 			delete g_Timerd;
 			delete g_Zapit; //do we really need this?
 
+			/* Closed by the exec, once the other threads have ended: one of
+			   them may still use its file up to then. */
 			for(int i = 3; i < 256; i++)
-				close(i);
+				fcntl(i, F_SETFD, FD_CLOEXEC);
 
 #if !HAVE_CST_HARDWARE
 			/* The new image does not pass through the script that starts
@@ -7726,6 +7749,12 @@ int CNeutrinoApp::exec(CMenuTarget* parent, const std::string & actionKey)
 			}
 #endif
 
+			// a signal the new image would not hear of
+			if (stopsignal::release())
+			{
+				fflush(NULL);
+				_exit(CNeutrinoApp::EXIT_NORMAL);
+			}
 			execvp(global_argv[0], global_argv); // no return if successful
 
 			exit(CNeutrinoApp::EXIT_REBOOT); // should never be reached
@@ -7778,6 +7807,7 @@ bool CNeutrinoApp::changeNotify(const neutrino_locale_t /*OptionName*/, void * /
 
 void CNeutrinoApp::stopDaemonsForFlash()
 {
+	stopsignal::begin();
 	// Closed to the bouquet writers as in ExitRun.
 	coreapi::editgate::closing();
 	// as at a restart: AdZap's worker ends ahead of zapit
@@ -7790,7 +7820,6 @@ void CNeutrinoApp::stopDaemonsForFlash()
 **************************************************************************************/
 void stop_daemons(bool stopall, bool for_flash)
 {
-	shutdown_in_progress = 1;
 	coreapi::applyWorker().close();
 	CMoviePlayerGui::getInstance().stopPlayBack();
 	if (for_flash)
@@ -7839,10 +7868,9 @@ void stop_daemons(bool stopall, bool for_flash)
 		/* without a delivered CMD_SHUTDOWN the timerd thread stays in its
 		   accept loop and pthread_join blocks forever (e.g. after a second
 		   instance unlinked /tmp/timerd.sock) */
-		bool timerd_stopped = false;
-		if (g_Timerd)
-			timerd_stopped = g_Timerd->shutdown();
-		if (timerd_thread_started && timerd_stopped)
+		/* a client of its own: a stop during the start comes here before
+		   g_Timerd is made */
+		if (timerd_thread_started && CTimerdClient().shutdown())
 			pthread_join(timer_thread, NULL);
 		else if (timerd_thread_started)
 			printf("timerd shutdown: no reply, not joining timer thread\n");
@@ -7910,42 +7938,58 @@ void stop_video()
 	cs_api_exit();
 }
 
-void sighandler (int signum)
+/* After SIGTERM or SIGINT, on the thread of the message loops. Asks nothing,
+   saves no settings and leaves no action to the start script. */
+static void endOnSignal()
 {
-	signal (signum, SIG_IGN);
-	switch (signum) {
-	case SIGTERM:
-	case SIGINT:
-		if (shutdown_in_progress) {
-			/* teardown is already running (ExitRun or an earlier signal);
-			   running it again double-deletes the singletons. Only
-			   async-signal-safe calls here: fflush() could deadlock on
-			   a stdio lock held by the interrupted thread. */
-			_exit(CNeutrinoApp::EXIT_NORMAL);
-		}
-		shutdown_in_progress = 1;
-		/* Closed to the bouquet writers as in ExitRun; a store to a lock-free
-		   flag, which a signal handler may make. */
-		coreapi::editgate::closing();
-		CVFD::getInstance()->ShowText("Exiting ...");
-		CNeutrinoApp::getInstance()->OnShutDown();
-		CProgressBarCache::pbcClear();
-		delete cHddStat::getInstance();
-		CRecordManager::getInstance()->Shutdown();
-		//CNeutrinoApp::getInstance()->saveSetup(NEUTRINO_SETTINGS_FILE);
-		stop_daemons();
-		CVFD::getInstance()->setMode(CVFD::MODE_SHUTDOWN);
-		delete CVFD::getInstance();
-		delete SHTDCNT::getInstance();
-		stop_video();
-		clearUsermenuConfig();
-		/* _exit() like at the end of ExitRun(): worker threads are still
-		   alive, the atexit/static-destructor pass would crash in them */
-		fflush(NULL);
-		_exit(CNeutrinoApp::EXIT_NORMAL);
-	default:
-		break;
-	}
+	/* Closed to the bouquet writers as in ExitRun. */
+	coreapi::editgate::closing();
+	CVFD::getInstance()->ShowText("Exiting ...");
+#ifdef ENABLE_MCP
+	/* Drained before the first thing taken down, as in ExitRun. */
+	if (!httpd::mcp::drain(httpd::mcp::limits().call_timeout_ms))
+		printf("[neutrino] calls of AI clients still running at shutdown\n");
+#endif
+	// ends before what it reads goes, as in ExitRun
+	CAdZapMenu::Stop();
+	CNeutrinoApp::getInstance()->OnShutDown();
+	CProgressBarCache::pbcClear();
+	delete cHddStat::getInstance();
+	CRecordManager::getInstance()->Shutdown();
+	//CNeutrinoApp::getInstance()->saveSetup(NEUTRINO_SETTINGS_FILE);
+	stop_daemons();
+	CVFD::getInstance()->setMode(CVFD::MODE_SHUTDOWN);
+	delete CVFD::getInstance();
+	delete SHTDCNT::getInstance();
+	stop_video();
+	clearUsermenuConfig();
+	/* _exit() like at the end of ExitRun(): worker threads are still
+	   alive, the atexit/static-destructor pass would crash in them */
+	fflush(NULL);
+	_exit(CNeutrinoApp::EXIT_NORMAL);
+}
+
+/* The same where another thread may be in the middle of the GUI: the one of the
+   message loops, which hangs or is busy, or that of a client script. Stops what
+   saves something as it stops - the recordings, the device list, the timers,
+   the last channel, the services - and paints nothing. What the GUI paints with
+   stays; zapit frees its own objects, but only once it has saved. */
+static void endBesideGui()
+{
+	coreapi::editgate::closing();
+#ifdef ENABLE_MCP
+	/* Shorter than elsewhere: a call that waits for the GUI does not end,
+	   and the start script waits a few seconds only. */
+	httpd::mcp::drain(500);
+#endif
+	CRecordManager::getInstance()->Shutdown(true);
+	CStreamManager::getInstance()->Stop();
+	// a client of its own: a call on g_Timerd may be under way
+	if (timerd_thread_started && CTimerdClient().shutdown())
+		pthread_join(timer_thread, NULL);
+	CZapit::getInstance()->Stop();
+	fflush(stdout);
+	fflush(stderr);
 }
 
 int main(int argc, char **argv)
@@ -7954,11 +7998,14 @@ int main(int argc, char **argv)
 	g_Radiotext = NULL;
 	g_Zapit = NULL;
 	setDebugLevel(DEBUG_NORMAL);
-	signal(SIGTERM, sighandler);	// TODO: consider the following
-	signal(SIGINT, sighandler);	// NOTES: The effects of signal() in a multithreaded
-	signal(SIGHUP, SIG_IGN);	//        process are unspecified (signal(2))
+	// SIGTERM and SIGINT, before the first thread starts
+	stopsignal::install(endOnSignal, endBesideGui);
+	signal(SIGHUP, SIG_IGN);
 	/* don't die in streamts.cpp from a SIGPIPE if client disconnects */
 	signal(SIGPIPE, SIG_IGN);
+	/* An ignored SIGCHLD passes from the starting process to this one, and
+	   then the exit code of every command it runs is lost. */
+	signal(SIGCHLD, SIG_DFL);
 
 	tzset();
 
@@ -8596,6 +8643,8 @@ bool CNeutrinoApp::adjustToChannelID(const t_channel_id channel_id, bool *mirror
 	bool found_in_old_mode = false;
 	first_mode_found = -1;
 
+	if (!channelList) /* can be not yet ready during startup */
+		return false;
 	if (!channelList->adjustToChannelID(channel_id))
 		return false;
 

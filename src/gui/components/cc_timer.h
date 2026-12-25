@@ -31,6 +31,7 @@
 
 #include <sigc++/signal.h>
 #include <sigc++/adaptors/retype_return.h>
+#include <atomic>
 #include <thread>
 #include <mutex>
 #include <string>
@@ -46,8 +47,10 @@ class CComponentsTimer : public sigc::trackable
 		///thread
 		std::thread  *tm_thread;
 		std::mutex tm_mutex;
-		///flag to control thread state
-		bool tm_enable;
+		///flag to control thread state, set by the owner and read by the timer thread
+		std::atomic<bool> tm_enable;
+		///flag to suspend the timer action, set by the owner and read by the timer thread
+		std::atomic<bool> tm_blocked;
 
 		///refresh interval in seconds
 		int64_t tm_interval;
@@ -106,6 +109,31 @@ class CComponentsTimer : public sigc::trackable
 		* 	stopTimer()
 		*/
 		bool isRun() const;
+
+		/**Suspend the timer action, the thread keeps running
+		*
+		* @note
+		* 	Do not use OnTimer.block() or OnTimer.unblock() for this: they walk through the slots of the signal,
+		* 	while the timer thread adds and removes an entry there each time it fires.
+		* 	An action that runs already is not waited for.
+		* @see
+		* 	unblock()
+		* 	isBlocked()
+		*/
+		void block(){tm_blocked = true;}
+
+		/**Resume the timer action
+		* @see
+		* 	block()
+		*/
+		void unblock(){tm_blocked = false;}
+
+		/**get suspend status
+		* @return
+		*	bool
+		*	returns true, if the timer action is suspended
+		*/
+		bool isBlocked() const {return tm_blocked;}
 
 		/**set timer interval
 		* @param[in]  interval
