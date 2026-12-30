@@ -45,7 +45,9 @@
 #include <zapit/channel.h>
 #include <gui/components/cc.h>
 #include <gui/weather.h>
+#if !HAVE_CST_HARDWARE
 #include <driver/slide.h>
+#endif
 #include "widget/menue.h"
 
 class CFrameBuffer;
@@ -113,7 +115,9 @@ private:
 	CSectionsdClient::CurrentNextInfo oldinfo;
 	t_channel_id   current_epg_id;
 
+#if !HAVE_CST_HARDWARE
 	COSDSlider	slider;
+#endif
 
 	int info_time_width;
 	int header_height;

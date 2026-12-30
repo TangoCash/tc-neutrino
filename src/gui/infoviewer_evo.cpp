@@ -111,7 +111,9 @@ static bool sortByDateTime (const CChannelEvent& a, const CChannelEvent& b)
 extern bool timeset;
 
 CInfoViewerEvo::CInfoViewerEvo ()
+#if !HAVE_CST_HARDWARE
 	: slider(50, COSDSlider::MID2SIDE)
+#endif
 {
 	header = NULL;
 	body = rec = NULL;
@@ -622,12 +624,16 @@ void CInfoViewerEvo::showMovieTitle(const int playState, const t_channel_id &Cha
 		g_Radiotext->RT_MsgShow = true;
 	}
 
+#if !HAVE_CST_HARDWARE
 	if(!is_visible && !stay_up)
 		slider.StartSlideIn();
+#endif
 
 	is_visible = true;
 
+#if !HAVE_CST_HARDWARE
 	if(!g_settings.widget_fade)
+#endif
 		weather->show(BoxStartX, g_settings.screen_StartY + OFFSET_INNER_MID);
 
 	ChannelName = Channel;
@@ -828,12 +834,16 @@ void CInfoViewerEvo::showTitle(CZapitChannel * channel, const bool calledFromNum
 	if (!gotTime)
 		gotTime = timeset;
 
+#if !HAVE_CST_HARDWARE
 	if(!is_visible && !calledFromNumZap)
 		slider.StartSlideIn();
+#endif
 
 	is_visible = true;
 
+#if !HAVE_CST_HARDWARE
 	if(!g_settings.widget_fade)
+#endif
 		weather->show(BoxStartX, g_settings.screen_StartY + OFFSET_INNER_MID);
 
 	ChannelName = Channel;
@@ -1190,6 +1200,7 @@ void CInfoViewerEvo::loop()
 					res = messages_return::cancel_info;
 				}
 			}
+#if !HAVE_CST_HARDWARE
 			else if ((msg == NeutrinoMessages::EVT_TIMER) && (data == slider.GetSlideTimer()))
 			{
 				if(slider.SlideDone())
@@ -1209,6 +1220,7 @@ void CInfoViewerEvo::loop()
 				if (ecminfo_toggle)
 					ecmInfoBox_hide();
 			}
+#endif
 			else if ((msg == CRCInput::RC_ok) || (msg == CRCInput::RC_home) || (msg == CRCInput::RC_timeout))
 			{
 				if ((g_settings.mode_left_right_key_tv == SNeutrinoSettings::VZAP) && (msg == CRCInput::RC_ok))
@@ -1222,9 +1234,11 @@ void CInfoViewerEvo::loop()
 						hideIt = true;
 					}
 				}
+#if !HAVE_CST_HARDWARE
 				if(slider.StartSlideOut())
 					timeoutEnd = CRCInput::calcTimeoutEnd_MS(slider.GetSlideTime());
 				else
+#endif
 					res = messages_return::cancel_info;
 			}
 			else if ((g_settings.mode_left_right_key_tv == SNeutrinoSettings::VZAP) && ((msg == CRCInput::RC_right) || (msg == CRCInput::RC_left )))
@@ -1300,7 +1314,9 @@ void CInfoViewerEvo::loop()
 					if (msg == CRCInput::RC_standby)
 					{
 						g_RCInput->killTimer (sec_timer_id);
+#if !HAVE_CST_HARDWARE
 						slider.StopSlide();
+#endif
 					}
 					res = neutrino->handleMsg (msg, data);
 					if (res & messages_return::unhandled)
@@ -1341,8 +1357,10 @@ void CInfoViewerEvo::loop()
 	}
 
 	g_RCInput->killTimer (sec_timer_id);
+#if !HAVE_CST_HARDWARE
 	slider.StopSlide();
 	if(!g_settings.widget_fade)
+#endif
 	{
 		if (weather)
 			weather->hide();
@@ -1553,13 +1571,16 @@ int CInfoViewerEvo::handleMsg (const neutrino_msg_t msg, neutrino_msg_data_t dat
 	}
 	else if (msg == NeutrinoMessages::EVT_TIMER)
 	{
+#if !HAVE_CST_HARDWARE
 		if (data == slider.GetSlideTimer())
 		{
 			// here, the event can only come if there is another window in the foreground!
 			slider.StopSlide();
 			return messages_return::handled;
 		}
-		else if (data == lcdUpdateTimer)
+		else
+#endif
+		if (data == lcdUpdateTimer)
 		{
 //printf("CInfoViewerEvo::handleMsg: lcdUpdateTimer\n");
 			// the movie player keeps its standing bar up to date itself
