@@ -1144,6 +1144,11 @@ void CInfoViewerEvo::loop()
 	_livestreamInfo1.clear();
 	_livestreamInfo2.clear();
 
+#if !HAVE_CST_HARDWARE
+	// all painted
+	slider.ReleaseSlideIn();
+#endif
+
 	while (!(res & (messages_return::cancel_info | messages_return::cancel_all)))
 	{
 		//frameBuffer->blit();
@@ -1201,24 +1206,15 @@ void CInfoViewerEvo::loop()
 				}
 			}
 #if !HAVE_CST_HARDWARE
-			else if ((msg == NeutrinoMessages::EVT_TIMER) && (data == slider.GetSlideTimer()))
+			else if (msg == NeutrinoMessages::EVT_SLIDER)
 			{
-				if(slider.SlideDone())
+				if (data == COSDSlider::AFTER_SLIDEIN && slider.SlideInDone())
+				{
+					setInfobarTimeout();
+					weather->show(BoxStartX, g_settings.screen_StartY + OFFSET_INNER_MID);
+				}
+				else if (data == COSDSlider::AFTER_SLIDEOUT && slider.SlideOutDone())
 					res = messages_return::cancel_info;
-			}
-			else if ((msg == NeutrinoMessages::EVT_SLIDER) && (data == COSDSlider::AFTER_SLIDEIN))
-			{
-				// after slide in
-				setInfobarTimeout();
-				weather->show(BoxStartX, g_settings.screen_StartY + OFFSET_INNER_MID);
-			}
-			else if ((msg == NeutrinoMessages::EVT_SLIDER) && (data == COSDSlider::BEFORE_SLIDEOUT))
-			{
-				// before slide out
-				if (weather)
-					weather->hide();
-				if (ecminfo_toggle)
-					ecmInfoBox_hide();
 			}
 #endif
 			else if ((msg == CRCInput::RC_ok) || (msg == CRCInput::RC_home) || (msg == CRCInput::RC_timeout))
@@ -1236,7 +1232,14 @@ void CInfoViewerEvo::loop()
 				}
 #if !HAVE_CST_HARDWARE
 				if(slider.StartSlideOut())
-					timeoutEnd = CRCInput::calcTimeoutEnd_MS(slider.GetSlideTime());
+				{
+					// AFTER_SLIDEOUT ends the loop, the timeout is for the case it gets lost
+					timeoutEnd = CRCInput::calcTimeoutEnd_MS(slider.GetSlideTime() + 500);
+					if (weather)
+						weather->hide();
+					if (ecminfo_toggle)
+						ecmInfoBox_hide();
+				}
 				else
 #endif
 					res = messages_return::cancel_info;
@@ -1569,17 +1572,17 @@ int CInfoViewerEvo::handleMsg (const neutrino_msg_t msg, neutrino_msg_data_t dat
 		//Set_CA_Status (data);
 		return messages_return::handled;
 	}
+#if !HAVE_CST_HARDWARE
+	else if (msg == NeutrinoMessages::EVT_SLIDER)
+	{
+		// here, the event can only come if there is another window in the foreground!
+		if (data == COSDSlider::AFTER_SLIDEOUT && slider.SlideOutDone())
+			slider.StopSlide();
+		return messages_return::handled;
+	}
+#endif
 	else if (msg == NeutrinoMessages::EVT_TIMER)
 	{
-#if !HAVE_CST_HARDWARE
-		if (data == slider.GetSlideTimer())
-		{
-			// here, the event can only come if there is another window in the foreground!
-			slider.StopSlide();
-			return messages_return::handled;
-		}
-		else
-#endif
 		if (data == lcdUpdateTimer)
 		{
 //printf("CInfoViewerEvo::handleMsg: lcdUpdateTimer\n");
