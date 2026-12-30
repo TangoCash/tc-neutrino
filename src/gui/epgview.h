@@ -103,6 +103,7 @@ class CEpgData
 		void showProgressBar();
 		bool isCurrentEPG(const t_channel_id channel_id);
 		void ResetMDb();
+		bool tmdbByInfo();
 
 		std::string epg_title;
 		std::string movie_filename;

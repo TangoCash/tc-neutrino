@@ -979,6 +979,10 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 
 			scrollCount = medlinecount;
 
+			// the info key leaves the details, unless it shows tmdb
+			if (msg == CRCInput::RC_info && !tmdbByInfo())
+				msg = CRCInput::RC_ok;
+
 			switch ( msg )
 			{
 			case NeutrinoMessages::EVT_TIMER:
@@ -1187,11 +1191,21 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 				break;
 			// imdb/omdb info and tmdb info
 			case CRCInput::RC_green:
+			case CRCInput::RC_info:
 			{
 				bool imdb_start = false;
 				bool tmdb_start = false;
 
-				if (g_settings.omdb_enabled && g_settings.tmdb_enabled)
+				if (tmdbByInfo())
+				{
+					if (msg == CRCInput::RC_info)
+						tmdb_start = true;
+					else if (g_settings.omdb_enabled)
+						imdb_start = true;
+					else
+						break;
+				}
+				else if (g_settings.omdb_enabled && g_settings.tmdb_enabled)
 				{
 					if (imdb_active)
 						imdb_start = true;
@@ -1229,6 +1243,7 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 
 				if (imdb_start)
 				{
+					bool repaint = tmdb_active;
 					if (tmdb_active)
 					{
 						tmdb_active = false;
@@ -1255,7 +1270,14 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 							timeoutEnd = CRCInput::calcTimeoutEnd(timeout);
 						}
 						else
+						{
+							if (repaint) // the texts of the other one are gone
+							{
+								showText(showPos, sy + toph);
+								showTimerEventBar(true, !mp_info && isCurrentEPG(channel_id), mp_info); //show buttons
+							}
 							ShowMsg(LOCALE_MESSAGEBOX_INFO, LOCALE_EPGVIEWER_NODETAILED, CMsgBox::mbrOk , CMsgBox::mbrOk);
+						}
 					}
 					else
 					{
@@ -1269,6 +1291,7 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 				}
 				else if (tmdb_start)
 				{
+					bool repaint = imdb_active;
 					if (imdb_active)
 					{
 						imdb_active = false;
@@ -1295,7 +1318,14 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 							timeoutEnd = CRCInput::calcTimeoutEnd(timeout);
 						}
 						else
+						{
+							if (repaint) // the texts of the other one are gone
+							{
+								showText(showPos, sy + toph);
+								showTimerEventBar(true, !mp_info && isCurrentEPG(channel_id), mp_info); //show buttons
+							}
 							ShowMsg(LOCALE_MESSAGEBOX_INFO, LOCALE_EPGVIEWER_NODETAILED, CMsgBox::mbrOk , CMsgBox::mbrOk);
+						}
 					}
 					else
 					{
@@ -1405,7 +1435,6 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 			case CRCInput::CRCInput::RC_tv:
 			case CRCInput::CRCInput::RC_radio:
 #endif
-			case CRCInput::RC_info:
 			case CRCInput::RC_ok:
 			case CRCInput::RC_timeout:
 				if(fader.StartFadeOut()) {
@@ -1705,13 +1734,15 @@ void CEpgData::showTimerEventBar (bool pshow, bool adzap, bool mp_info)
 	}
 
 	// check mdb button
-	if (g_settings.omdb_enabled || g_settings.tmdb_enabled)
+	if (g_settings.omdb_enabled || (g_settings.tmdb_enabled && !tmdbByInfo()))
 		EpgButtons[UsedButtons][1].button = NEUTRINO_ICON_BUTTON_GREEN;
 	else
 		EpgButtons[UsedButtons][1].button = NEUTRINO_ICON_BUTTON_DUMMY_SMALL;
 
-	if (imdb_active || tmdb_active)
+	if (imdb_active || (tmdb_active && !tmdbByInfo()))
 		EpgButtons[UsedButtons][1].locale = LOCALE_MISCSETTINGS_EPG_HEAD;
+	else if (tmdbByInfo())
+		EpgButtons[UsedButtons][1].locale = LOCALE_OMDB_HEAD;
 	else if (g_settings.omdb_enabled && !g_settings.tmdb_enabled)
 		EpgButtons[UsedButtons][1].locale = LOCALE_OMDB_HEAD;
 	else if (g_settings.tmdb_enabled && !g_settings.omdb_enabled)
@@ -1747,6 +1778,13 @@ void CEpgData::ResetModules()
 	if (pb){
 		delete pb; pb = NULL;
 	}
+}
+
+// With the evo infobar the info key goes on from the infobar to the details
+// and from there to tmdb and back; green is left for omdb then.
+bool CEpgData::tmdbByInfo()
+{
+	return g_settings.infobar_evo_infoviewer && g_settings.tmdb_enabled;
 }
 
 void CEpgData::ResetMDb()
