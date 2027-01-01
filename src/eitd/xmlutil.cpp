@@ -657,7 +657,18 @@ static std::string xmltvID(CZapitChannel *channel, t_channel_id &epgid)
    carry the same ID (SD and HD, say): the events are kept once, under the first
    of them, and the others point there by their EPG ID. A reload of the channels
    makes them all anew, so this outlives it. Held under the channel lock. */
-static std::map<std::string, t_channel_id> xmltv_owners;
+struct XMLTVOwner
+{
+	t_channel_id id;
+	bool read;	// a guide with the ID was read, not only a channel with it
+};
+static std::map<std::string, XMLTVOwner> xmltv_owners;
+
+static XMLTVOwner &ownerOf(const std::string &id, t_channel_id first)
+{
+	const XMLTVOwner owner = { first, false };
+	return xmltv_owners.insert(std::make_pair(id, owner)).first->second;
+}
 
 static void linkToOwner(CZapitChannel *channel, t_channel_id owner)
 {
@@ -696,7 +707,9 @@ t_channel_id getepgid(std::string epg_name)
 			if (epgid == 0)
 			{
 				// the owner so far, else this first channel becomes it
-				epgid = xmltv_owners.insert(std::make_pair(epg_name, mapped)).first->second;
+				XMLTVOwner &owner = ownerOf(epg_name, mapped);
+				owner.read = true;
+				epgid = owner.id;
 			}
 			linkToOwner(*cit, epgid);
 		}
@@ -705,15 +718,14 @@ t_channel_id getepgid(std::string epg_name)
 	return epgid;
 }
 
-/* After the channels were read in anew: those that share an XMLTV ID are
-   pointed to the events read already, which else came back only with the next
-   reading of the guide. */
+/* After the channels were read in: those that share an XMLTV ID are pointed to
+   the first of them, where its events are or will be. Not left to the reading
+   of the guide: the events can be there without it, from before a reload or
+   from the EPG saved on the box. Until a guide with the ID was read, a channel
+   that takes its EPG from another one (epgid=, epgmap.xml) keeps that. */
 void relinkXMLTVChannels()
 {
 	CServiceManager::ChannelGuard guard;
-	if (xmltv_owners.empty())
-		return;
-
 	CBouquetManager::ChannelIterator cit = g_bouquetManager->tvChannelsBegin();
 	for (int m = CZapitClient::MODE_TV; m < CZapitClient::MODE_ALL; m++)
 	{
@@ -724,11 +736,11 @@ void relinkXMLTVChannels()
 		{
 			t_channel_id mapped = 0;
 			const std::string id = xmltvID(*cit, mapped);
-			if (id.empty())
+			if (id.empty() || mapped == 0)
 				continue;
-			std::map<std::string, t_channel_id>::const_iterator owner = xmltv_owners.find(id);
-			if (owner != xmltv_owners.end())
-				linkToOwner(*cit, owner->second);
+			const XMLTVOwner &owner = ownerOf(id, mapped);
+			if (owner.read || (*cit)->getEpgID() == (*cit)->getChannelID())
+				linkToOwner(*cit, owner.id);
 		}
 	}
 }
