@@ -10,7 +10,11 @@
 #     menu and the sectionsdcontrol tool, besides its declaration and its
 #     definition. A call anywhere else, or one more in these places, has to
 #     be placed here first. xmltv_xml_auto_readepg calls
-#     readSIfromListedXMLTV.
+#     readSIfromListedXMLTV. It has one call of readSIfromXMLTV too, right
+#     after the if that asks for a path: a list that lies on the box may name
+#     a file of the box. For that the list of these sources is filled by
+#     addListedGuide in src/zapit/bouquets.cpp alone, which turns a path down
+#     when the channel list does not lie on the box itself.
 #  2. Each of the two client calls sends its own command and no other.
 #  3. sectionsd::commands indexes connectionCommands: both have as many
 #     entries, no name in sectionsd::commands has a value of its own, not
@@ -58,7 +62,8 @@ CLIENTH=lib/sectionsdclient/sectionsdclient.h
 MSG=lib/sectionsdclient/sectionsdMsg.h
 DAEMON=src/eitd/sectionsd.cpp
 READER=src/eitd/xmlutil.cpp
-FILES="$NEUTRINO $MENU $CONTROL $CLIENT $CLIENTH $MSG $DAEMON $READER"
+LISTS=src/zapit/bouquets.cpp
+FILES="$NEUTRINO $MENU $CONTROL $CLIENT $CLIENTH $MSG $DAEMON $READER $LISTS"
 for f in "$STRIP" "$BLANK"; do
 	[ -r "$f" ] || { echo "$ME: cannot read $f" >&2; exit 1; }
 done
@@ -142,6 +147,29 @@ judge() {
 			}
 		}' >> "$tmp/calls"
 	done < "$tmp/files"
+	# the one for the files of the box that a list of the box names
+	strip "$T/$NEUTRINO" | body xmltv_xml_auto_readepg lines > "$tmp/auto"
+	strip "$T/$NEUTRINO" | awk -v range="`cat "$tmp/auto"`" '
+		BEGIN { split(range, r, " ") }
+		NR < r[1] + 0 || NR > r[2] + 0 || /^[[:space:]]*$/ { next }
+		/^[[:space:]]*g_Sectionsd->readSIfromXMLTV[(]it->c_str[(][)][)];[[:space:]]*$/ &&
+		    guard ~ /^[[:space:]]*if [(]it->compare[(]0, 1, [0-9][)] == 0[)][[:space:]]*$/ && !n++ { print NR }
+		{ guard = $0 }' > "$tmp/boxfile"
+	awk -F '\t' -v file="$NEUTRINO" -v line="`cat "$tmp/boxfile"`" \
+		'!(line != "" && $1 == file && $2 == line)' "$tmp/calls" > "$tmp/calls.new"
+	mv "$tmp/calls.new" "$tmp/calls"
+	strip "$T/$LISTS" > "$tmp/lists"
+	body addListedGuide < "$tmp/lists" > "$tmp/body"
+	if [ "`calls g_settings_xmltv_xml_auto_pushback "$tmp/lists"`" != 1 ] ||
+	   [ "`calls g_settings_xmltv_xml_auto_pushback "$tmp/body"`" != 1 ]; then
+		echo "  $LISTS: a guide of a channel list is taken in other than by addListedGuide"
+		bad=1
+	fi
+	tr -s '[:space:]' ' ' < "$tmp/body" |
+	grep -q -E '[{] if [(]guide[.]compare[(]0, 1, [0-9][)] == 0 && list[.]compare[(]0, 1, [0-9][)] != 0[)] [{] [^{}]*return; [}]' || {
+		echo "  $LISTS: addListedGuide does not turn down a path that a list from elsewhere names"
+		bad=1
+	}
 	: > "$tmp/ranges"
 	for p in $PLACES; do
 		file=${p%%|*}
@@ -419,6 +447,12 @@ probe() {
 
 probe "xmltv_xml_auto_readepg asks with readSIfromXMLTV" \
 	"$NEUTRINO" "readSIfromListedXMLTV(" "readSIfromXMLTV("
+probe "xmltv_xml_auto_readepg reads any source as one of the user's" \
+	"$NEUTRINO" 'if (it->compare(0, 1, "/") == 0)' 'if (true)'
+probe "a path is taken from any channel list" \
+	"$LISTS" '&& list.compare(0, 1, "/") != 0)' ')'
+probe "a guide is taken in past addListedGuide" \
+	"$LISTS" "addListedGuide(filename, xmltv);" "CNeutrinoApp::getInstance()->g_settings_xmltv_xml_auto_pushback(xmltv);"
 probe "the settings menu calls readSIfromXMLTV once more" \
 	"$MENU" "g_Sectionsd->readSIfromXMLTV((*it).c_str());" "g_Sectionsd->readSIfromXMLTV((*it).c_str()); g_Sectionsd->readSIfromXMLTV(0);"
 probe "readSIfromListedXMLTV sends readSIfromXMLTV" \

@@ -85,7 +85,7 @@ while read -r f; do
 		split("webtv_xml webradio_xml xmltv_xml usermenu timer_remotebox_ip", members, " ")
 		depth = 0
 		# the files that run on the box loop, where the two loop-written containers are read
-		split("src/neutrino.cpp src/gui/infoviewer_bb.cpp src/gui/keybind_setup.cpp src/gui/personalize.cpp src/gui/timerlist.cpp src/gui/user_menue.cpp src/gui/user_menue_setup.cpp", loopfiles, " ")
+		split("src/neutrino.cpp src/gui/infoviewer_bb.cpp src/gui/infoviewer_evo.cpp src/gui/keybind_setup.cpp src/gui/personalize.cpp src/gui/timerlist.cpp src/gui/user_menue.cpp src/gui/user_menue_setup.cpp", loopfiles, " ")
 		onloop = 0
 		for (k in loopfiles) if (index(file, loopfiles[k]) > 0 && index(file, "/gui/") + index(file, "neutrino.cpp") > 0) onloop = 1
 		zapit = (index(file, "src/zapit/bouquets.cpp") > 0)
