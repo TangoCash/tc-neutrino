@@ -36,6 +36,15 @@
 
 #include <global.h>
 
+#include <string.h>
+
+#include <daemonc/remotecontrol.h>
+#include <driver/rcinput.h>
+#include <eitd/sectionsd.h>
+#include <neutrinoMessages.h>
+
+extern CRemoteControl *g_RemoteControl; /* neutrino.cpp */
+
 CInfoViewerBase::CInfoViewerBase()
 {
 	chanready = false;
@@ -53,6 +62,7 @@ CInfoViewerBase::CInfoViewerBase()
 	md5_ecmInfo = "0";
 
 	current_channel_id = 0;
+	current_epg_id = 0;
 	lcdUpdateTimer = 0;
 	zap_mode = IV_MODE_DEFAULT;
 }
@@ -69,4 +79,49 @@ CInfoViewerBase *CInfoViewerBase::create()
 		return new CInfoViewerEvo();
 
 	return new CInfoViewer();
+}
+
+/* no bar on the screen: the front display goes by the live channel */
+void CInfoViewerBase::followLive()
+{
+	current_channel_id = g_RemoteControl->current_channel_id;
+	current_epg_id = g_RemoteControl->currentEpgID();
+	CEitManager::getInstance()->getCurrentNextServiceKey(current_epg_id, info_CurrentNext);
+	showLcdPercentOver ();
+}
+
+void CInfoViewerBase::reportEPG(const bool only_known)
+{
+	// sectionsd does not follow a web channel, whose start asks for the PIN
+	if (IS_WEBCHAN(g_RemoteControl->current_channel_id))
+		return;
+
+	const t_event_id current_key = live_info.current_uniqueKey;
+	const t_event_id next_key = live_info.next_uniqueKey;
+	CEitManager::getInstance()->getCurrentNextServiceKey(g_RemoteControl->currentEpgID(), live_info);
+	if (!is_visible)
+		followLive();
+
+	neutrino_msg_t msg = NeutrinoMessages::EVT_NOEPG_YET;
+	if (live_info.current_uniqueKey || live_info.next_uniqueKey) {
+		if (live_info.current_uniqueKey == current_key && live_info.next_uniqueKey == next_key)
+			return;
+		if (live_info.flags & CSectionsdClient::epgflags::has_current)
+			msg = NeutrinoMessages::EVT_CURRENTEPG;
+		else if (live_info.flags & CSectionsdClient::epgflags::has_next)
+			msg = NeutrinoMessages::EVT_NEXTEPG;
+	}
+	else if (only_known)
+		return;
+	// without an EPG a message as well, for the parental lock
+
+	const t_channel_id service = g_RemoteControl->current_channel_id & 0xFFFFFFFFFFFFULL;
+	char *p = new char[sizeof(t_channel_id)];
+	memcpy(p, &service, sizeof(t_channel_id));
+	g_RCInput->postMsg(msg, (neutrino_msg_data_t)p, false); // data is pointer to allocated memory
+}
+
+void CInfoViewerBase::forgetEPG()
+{
+	live_info = CSectionsdClient::CurrentNextInfo();
 }

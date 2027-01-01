@@ -47,18 +47,17 @@ class CNetworkSetup : public CMenuTarget, CChangeObserver
 						
 		int width;
 		int is_wizard;
+		bool settings_written;
 
 		int network_dhcp;
 		int network_automatic_start;
 		std::string network_address;
 		std::string network_netmask;
 		std::string network_broadcast;
+		std::string broadcast_of;	/* the address and netmask it belongs to */
 		std::string network_nameserver;
 		std::string network_gateway;
 		std::string network_hostname;
-		std::string network_ssid;
-		std::string network_key;
-		std::string network_key_mask;
 		std::string mac_addr;
 
 		int old_network_dhcp;
@@ -70,33 +69,35 @@ class CNetworkSetup : public CMenuTarget, CChangeObserver
 		std::string old_network_gateway;
 		std::string old_network_hostname;
 		std::string old_ifname;
-		std::string old_network_ssid;
-		std::string old_network_key;
 		std::string old_mac_addr;
 
 
 		CGenericMenuActivate dhcpDisable;
-		CGenericMenuActivate wlanEnable;
 		CGenericMenuActivate configEnable;
 
+		CMenuForwarder *wlan_item;
+		CMenuForwarder *broadcast_item;
 		void restoreNetworkSettings();
 		void prepareSettings();
 		void readNetworkSettings();
+		void readNetworkAddresses();
 		void backupNetworkSettings();
+		void refreshNetworkSettings();
 		int showNetworkSetup();
 		int showManagedNetworkSetup();
+		void addBluetoothItem(CMenuWidget *menu);
 		int showInterfaceSelectMenu();
 		void showNetworkNTPSetup(CMenuWidget *menu_ntp);
 		int showNetworkNFSMounts(CNETFSMountGui *netfsMountGui);
+		void updateWlan();
+		void updateBroadcast();
 		int saveChangesDialog();
-		void applyNetworkSettings();
+		bool applyNetworkSettings();
 		void saveNetworkSettings();
-		int showWlanList();
 
 		bool checkIntSettings();
 		bool checkStringSettings();
 		bool checkForIP();
-		bool wirelessChanged();
 		bool settingsChanged();
 		const char * mypinghost(std::string &host);
 		std::string getTimeSyncSettingsText(const std::string &offset,

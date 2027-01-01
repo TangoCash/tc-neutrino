@@ -19,12 +19,16 @@
  *
  */
 
+#include <cstdio>
 #include <fstream>
 #include <list>
 #include <map>
 #include <string>
 #include <sstream>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <system/helpers.h>
 
 /*
  * Known bugs:
@@ -52,15 +56,22 @@ bool read_file(const std::string &filename, std::list<std::string> &line)
 
 bool write_file(const std::string &filename, const std::list<std::string> &line)
 {
-	std::ofstream out(filename.c_str());
+	/* the file may hold a passphrase, so its rights stay as they are */
+	mode_t mode = CAtomicFileWriter::DefaultMode;
+	struct stat st;
+	if (stat(filename.c_str(), &st) == 0)
+		mode = st.st_mode & 07777;
 
-	if (!out.is_open())
+	CAtomicFileWriter out(filename, mode);
+
+	if (!out.file())
 		return false;
 
 	for (std::list<std::string>::const_iterator it = line.begin(); it != line.end(); ++it)
-		out << (*it) << std::endl;
+		fprintf(out.file(), "%s\n", (*it).c_str());
 
-	return true;
+	/* a full disk shows here at the latest, and the former file is still there */
+	return out.commit();
 }
 
 std::list<std::string>::iterator add_attributes(const std::map<std::string, std::string> &attribute, std::list<std::string> &line, std::list<std::string>::iterator here)
@@ -72,6 +83,18 @@ std::list<std::string>::iterator add_attributes(const std::map<std::string, std:
 		line.insert(here, out.str());
 	}
 	return here;
+}
+
+/* a line with any other word belongs to the entry before it */
+static bool begins_entry(const std::string &word)
+{
+	static const char *const words[] = { "iface", "auto", "mapping", "source", "rename", "no-auto-down", "no-scripts" };
+
+	for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+		if (word == words[i])
+			return true;
+
+	return word.compare(0, 6, "allow-") == 0 || word.compare(0, 10, "source-dir") == 0;
 }
 
 std::string remove_interface_from_line(const std::string &interface, const std::string &line)
@@ -154,6 +177,13 @@ bool write_interface(const std::string &filename, const std::string &name, const
 				++it;
 				continue;
 			}
+
+			/* there may be one for IPv6 as well, it stays as it is */
+			if (in >> s && s != family)
+			{
+				++it;
+				continue;
+			}
 		}
 
 		found = true;
@@ -187,13 +217,7 @@ bool write_interface(const std::string &filename, const std::string &name, const
 				continue;
 			}
 
-			if (s == std::string("iface"))
-				break;
-
-			if (s == std::string("auto"))
-				break;
-
-			if (s == std::string("mapping"))
+			if (begins_entry(s))
 				break;
 
 			it = line.erase(it);
@@ -272,6 +296,9 @@ bool read_interface(const std::string &filename, const std::string &name, bool &
 			if (!(in2 >> t))
 				continue;
 
+			if (s != std::string("inet")) /* the one for IPv6 */
+				continue;
+
 			family = s;
 			method = t;
 		}
@@ -289,13 +316,7 @@ bool read_interface(const std::string &filename, const std::string &name, bool &
 			if (t[0] == '#')            /* ignore comments */
 				continue;
 
-			if (t == std::string("iface"))
-				break;
-
-			if (t == std::string("auto"))
-				break;
-
-			if (t == std::string("mapping"))
+			if (begins_entry(t))
 				break;
 
 			if (!(in3 >> s))
@@ -341,6 +362,26 @@ bool getInetAttributes(const std::string &name, bool &automatic_start, std::stri
 			gateway = (*it).second;
 	}
 	return true;
+}
+
+bool hasInterface(const std::string &name)
+{
+	bool automatic_start;
+	std::string family;
+	std::string method;
+	std::map<std::string, std::string> attribute;
+
+	return read_interface("/etc/network/interfaces", name, automatic_start, family, method, attribute) && !family.empty();
+}
+
+bool hasDhcp(const std::string &name)
+{
+	bool automatic_start;
+	std::string family;
+	std::string method;
+	std::map<std::string, std::string> attribute;
+
+	return read_interface("/etc/network/interfaces", name, automatic_start, family, method, attribute) && family == "inet" && method == "dhcp";
 }
 
 bool addLoopbackDevice(const std::string &name, const bool automatic_start)

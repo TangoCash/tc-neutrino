@@ -53,6 +53,8 @@
 #include "driver/lcd4l.h"
 #endif
 
+extern CRemoteControl *g_RemoteControl; /* neutrino.cpp */
+
 /* the following generic menu items are integrated into multiple menus at the same time */
 CMenuSeparator CGenericMenuSeparator(0, NONEXISTANT_LOCALE, true);
 CMenuSeparator CGenericMenuSeparatorLine(CMenuSeparator::LINE, NONEXISTANT_LOCALE, true);
@@ -1416,6 +1418,11 @@ void CMenuWidget::calcSize()
 	if (current_page >= total_pages)
 		current_page = total_pages - 1;
 
+	/* All menus share one back item: its button is the key that leaves them,
+	   as the setting has it now. Not every menu adds the item by way of
+	   addIntroItems(). */
+	GenericMenuBack->setItemButton(g_settings.menu_left_exit ? NEUTRINO_ICON_BUTTON_LEFT : NEUTRINO_ICON_BUTTON_HOME);
+
 	iconOffset= 0;
 	for (unsigned int i= 0; i< items.size(); i++)
 		if (items[i]->iconName /*&& !g_settings.menu_numbers_as_icons*/)
@@ -1718,7 +1725,6 @@ void CMenuWidget::addIntroItems(const std::string &s_subhead_text, neutrino_loca
 	
 	switch (buttontype) {
 		case BTN_TYPE_BACK:
-			GenericMenuBack->setItemButton(!g_settings.menu_left_exit ? NEUTRINO_ICON_BUTTON_HOME : NEUTRINO_ICON_BUTTON_LEFT); 
 			addItem(GenericMenuBack);
 			break;
 		case BTN_TYPE_CANCEL:
@@ -2847,17 +2853,40 @@ int askParentalPin(const neutrino_locale_t hint)
 	return (pin == g_settings.parentallock_pincode) ? menu_return::RETURN_NONE : menu_return::RETURN_REPAINT;
 }
 
+int CZapProtection::prompts_open = 0;
+t_channel_id CZapProtection::asked_channel = 0;
+std::vector<CZapProtection::held_msg_t> CZapProtection::held_msgs;
+
+bool CZapProtection::holdBack(neutrino_msg_t msg, neutrino_msg_data_t data)
+{
+	if (prompts_open == 0)
+		return false;
+	held_msgs.push_back(held_msg_t(msg, data));
+	return true;
+}
+
+void CZapProtection::dropHeld(neutrino_msg_t msg)
+{
+	for (size_t i = held_msgs.size(); i-- > 0;)
+		if (held_msgs[i].first == msg)
+			held_msgs.erase(held_msgs.begin() + i);
+}
+
 bool CZapProtection::check()
 {
 	hint = NONEXISTANT_LOCALE;
 	int res;
 	std::string cPIN;
 	char systemstr[128];
+	const t_channel_id asked_below = asked_channel;
+	if (live)
+		asked_channel = g_RemoteControl->current_channel_id;
+	prompts_open++;
 	do
 	{
 		cPIN = "";
 
-		CPLPINInput* PINInput = new CPLPINInput(title, &cPIN, 4, hint, fsk);
+		CPLPINInput* PINInput = new CPLPINInput(title, &cPIN, 4, hint, &fsk, live);
 		PINInput->setExpectedPin(validPIN);
 
 		res = PINInput->exec(getParent(), "");
@@ -2870,7 +2899,17 @@ bool CZapProtection::check()
 	} while ( (cPIN != *validPIN) && !cPIN.empty() &&
 		  ( res == menu_return::RETURN_REPAINT ) &&
 		  ( fsk >= g_settings.parentallock_lockage ) );
-	return ( (cPIN == *validPIN) ||
+	entered = (cPIN == *validPIN);
+
+	prompts_open--;
+	asked_channel = asked_below;
+	/* A prompt still open below holds back again what it has to. */
+	std::vector<held_msg_t> back;
+	back.swap(held_msgs);
+	for (size_t i = 0; i < back.size(); i++)
+		g_RCInput->postMsg(back[i].first, back[i].second);
+
+	return ( entered ||
 			 ( fsk < g_settings.parentallock_lockage ) );
 }
 

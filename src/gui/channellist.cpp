@@ -33,6 +33,7 @@
 #ifdef HAVE_CONFIG_H
 #include <config.h>
 #endif
+#include <algorithm>
 #include <sstream>
 #include <string.h>
 
@@ -49,6 +50,7 @@
 #include <driver/display.h>
 #include <driver/radiotext.h>
 #include <driver/fontrenderer.h>
+#include <driver/pinrules.h>
 
 #include "color.h"
 #include "color_custom.h"
@@ -128,6 +130,25 @@ static bool asksPin(CZapitChannel *chan)
 	return age > -1 && age >= g_settings.parentallock_lockage;
 }
 
+t_event_id CChannelList::lockedProgramme(CZapitChannel *channel)
+{
+	if (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER ||
+	    g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED)
+		return 0;
+	CSectionsdClient::CurrentNextInfo info;
+	CEitManager::getInstance()->getCurrentNextServiceKey(channel->getEpgID(), info);
+	const bool unlocked = info.current_uniqueKey == channel->last_unlocked_EPGid;
+	return streamsetup::ratingNeedsPin((unsigned char) info.current_fsk, g_settings.parentallock_lockage, unlocked) ?
+		info.current_uniqueKey : 0;
+}
+
+bool CChannelList::pipNeedsPin(CZapitChannel *channel)
+{
+	return streamsetup::pinNeeded(g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER,
+				      channel->Locked(), g_settings.parentallock_defaultlocked != 0) ||
+	       lockedProgramme(channel);
+}
+
 CChannelList::CChannelList(const char * const pName, bool phistoryMode, bool _vlist)
 {
 	frameBuffer = CFrameBuffer::getInstance();
@@ -177,8 +198,28 @@ CChannelList::CChannelList(const char * const pName, bool phistoryMode, bool _vl
 
 CChannelList::~CChannelList()
 {
+	if (liveBouquet)
+	{
+		CServiceManager::ChannelGuard guard;
+		live_lists.erase(std::remove(live_lists.begin(), live_lists.end(), this), live_lists.end());
+	}
 	paint_events(-2);
 	ResetModules();
+}
+
+std::vector<CChannelList *> CChannelList::live_lists;
+
+void CChannelList::setLiveBouquet()
+{
+	CServiceManager::ChannelGuard guard;
+	liveBouquet = true;
+	live_lists.push_back(this);
+}
+
+void CChannelList::clearLiveLists()
+{
+	for (size_t i = 0; i < live_lists.size(); i++)
+		live_lists[i]->ClearChannelList();
 }
 
 void CChannelList::SetChannelList(ZapitChannelList* zlist)
@@ -698,6 +739,11 @@ int CChannelList::show()
 	bool loop=true;
 	bool dont_hide = false;
 	while (loop) {
+		// it came in while a window was open over this list
+		if (CNeutrinoApp::getInstance()->listViewsEnd()) {
+			res = CHANLIST_CANCEL_ALL;
+			break;
+		}
 		/* Something covering the infozone made a paint of it get skipped. Being
 		 * back in the loop usually means whatever put it there is gone, but not
 		 * always - a timer thread can hold one up - so the area is checked
@@ -951,6 +997,9 @@ int CChannelList::show()
 						updateSelection(i);
 
 					smsInput.resetOldKey();
+				} else {
+					/* what ended the input is for the loop of the list */
+					g_RCInput->putMsgBack(msg, data);
 				}
 			}
 		}
@@ -1044,12 +1093,17 @@ int CChannelList::show()
 			else
 				p_event = &((*chanlist)[selected]->nextEvent);
 
+			int epg_res;
 			if(p_event && p_event->eventID)
-				g_EpgData->show((*chanlist)[selected]->getChannelID(), p_event->eventID, &(p_event->startTime));
+				epg_res = g_EpgData->show((*chanlist)[selected]->getChannelID(), p_event->eventID, &(p_event->startTime));
 			else
-				g_EpgData->show((*chanlist)[selected]->getChannelID());
+				epg_res = g_EpgData->show((*chanlist)[selected]->getChannelID());
 
-			paint();
+			if (epg_res == menu_return::RETURN_EXIT_ALL) {
+				res = CHANLIST_CANCEL_ALL;
+				loop = false;
+			} else
+				paint();
 		} else if (msg == NeutrinoMessages::EVT_SERVICESCHANGED || msg == NeutrinoMessages::EVT_BOUQUETSCHANGED) {
 			g_RCInput->postMsg(msg, data);
 			loop = false;
@@ -1149,23 +1203,90 @@ int CChannelList::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data, 
 {
 	if (msg != NeutrinoMessages::EVT_PROGRAMLOCKSTATUS) // right now the only message handled here.
 		return messages_return::unhandled;
-	checkLockStatus(data, pip);
+	const int status = pip ? (int) data : g_RemoteControl->lockStatusOf(data);
+	if (status >= 0)
+		checkLockStatus(status, pip);
 	return messages_return::handled;
 
 }
 
+/* Opens the pre-locked bouquet that a channel of it was opened from. The
+   bouquet is looked up by its address and its channels are taken from there:
+   a change made over the network while the PIN prompt was open can have
+   deleted what the list still names. */
+void CChannelList::unlockBouquet(const CZapitBouquet *bouquet, const t_channel_id channel_id, const time_t when)
+{
+	CServiceManager::ChannelGuard guard;
+	const BouquetList &known = g_bouquetManager->Bouquets;
+	if (std::find(known.begin(), known.end(), bouquet) == known.end() ||
+	    bouquet->bLocked == g_settings.parentallock_defaultlocked)
+		return;
+
+	// the TV or the radio channels, whichever the channel is one of
+	const ZapitChannelList *lists[] = { &bouquet->tvChannels, &bouquet->radioChannels };
+	for (size_t l = 0; l < sizeof(lists) / sizeof(lists[0]); l++)
+	{
+		bool among = false;
+		for (ZapitChannelList::const_iterator it = lists[l]->begin(); it != lists[l]->end() && !among; ++it)
+			among = (*it)->getChannelID() == channel_id;
+		for (ZapitChannelList::const_iterator it = lists[l]->begin(); it != lists[l]->end() && among; ++it)
+			(*it)->last_unlocked_time = when;
+	}
+}
+
 bool CChannelList::checkLockStatus(neutrino_msg_data_t data, bool pip)
 {
+	CNeutrinoApp::ListViewOpen view;
 	bool startvideo = true;
+	const t_channel_id live_id = g_RemoteControl->current_channel_id;
+	CZapitChannel *channel = NULL;
+	/* a lock status is about the live channel, wherever the list stands. Where
+	   that channel is gone, the PIN is asked for but not remembered */
+	if (!pip)
+		channel = CServiceManager::getInstance()->FindChannel(live_id);
+	else if (selected < (*chanlist).size())
+		channel = (*chanlist)[selected];
+	const t_channel_id channel_id = channel ? channel->getChannelID() : 0;
+	CZapProtection *protection = NULL;
+	streamsetup::LockFacts facts;
+	// the programme the PIN is asked for
+	t_event_id running = g_RemoteControl->current_EPGid;
 	//printf("===> program-lock-status: %d zp: %d\n", data, zapProtection != NULL);
+	if (pip && !channel)
+		return false;
+
+	// this one is newer than the one kept under the prompt for PiP
+	if (!pip)
+		CZapProtection::dropHeld(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS);
+
 	if (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER)
 		goto out;
+
+	if (!pip && !running && channel) {
+		// the lock status sent with a zap is ahead of the message for the EPG
+		CSectionsdClient::CurrentNextInfo info;
+		CEitManager::getInstance()->getCurrentNextServiceKey(channel->getEpgID(), info);
+		running = info.current_uniqueKey;
+	}
+
+	if (pip) {
+		/* no lock status comes for the PiP channel: the rating of its programme
+		   counts as it does for the live picture, and a pre-locked channel keeps
+		   0x100 where that rating does not ask for the PIN */
+		CSectionsdClient::CurrentNextInfo info;
+		CEitManager::getInstance()->getCurrentNextServiceKey(channel->getEpgID(), info);
+		running = info.current_uniqueKey;
+		if (channel->Locked() == g_settings.parentallock_defaultlocked ||
+		    (g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_CHANGETOLOCKED &&
+		     streamsetup::ratingNeedsPin((unsigned char) info.current_fsk, g_settings.parentallock_lockage, false)))
+			data = (unsigned char) info.current_fsk;
+	}
 
 	// 0x100 als FSK-Status zeigt an, dass (noch) kein EPG zu einem Kanal der NICHT angezeigt
 	// werden sollte (vorgesperrt) da ist
 	// oder das bouquet des Kanals ist vorgesperrt
 
-	if (zapProtection != NULL) {
+	if (!pip && zapProtection != NULL) {
 		zapProtection->fsk = data;
 		startvideo = false;
 		goto out;
@@ -1174,23 +1295,17 @@ bool CChannelList::checkLockStatus(neutrino_msg_data_t data, bool pip)
 	// require password if either
 	// CHANGETOLOCK mode and channel/bouquet is pre locked (0x100)
 	// ONSIGNAL mode and fsk(data) is beyond configured value
-	// if program has already been unlocked, dont require pin
-	if (data < (neutrino_msg_data_t)g_settings.parentallock_lockage)
-		goto out;
-
-	/* already unlocked */
-	if ((*chanlist)[selected]->last_unlocked_EPGid == g_RemoteControl->current_EPGid && g_RemoteControl->current_EPGid != 0)
-		goto out;
-
-	/* PARENTALLOCK_PROMPT_CHANGETOLOCKED: only pre-locked channels, don't care for fsk sent in SI */
-	if (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED && data < 0x100)
-		goto out;
-
-	/* if a pre-locked channel is inside the zap time, open it. */
-	if (data >= 0x100 && (*chanlist)[selected]->last_unlocked_time + g_settings.parentallock_zaptime * 60 > time_monotonic())
-		goto out;
-
-	if (pip && (*chanlist)[selected]->Locked() == g_settings.parentallock_defaultlocked)
+	facts.status = data;
+	facts.lockage = g_settings.parentallock_lockage;
+	facts.channels_only = g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED;
+	// PiP and a web channel ask as they start
+	facts.held_back = pip || !g_RemoteControl->is_video_started || IS_WEBCHAN(channel_id);
+	if (channel) {
+		facts.channel_locked = channel->Locked() != g_settings.parentallock_defaultlocked;
+		facts.programme_unlocked = running != 0 && channel->last_unlocked_EPGid == running;
+		facts.in_zaptime = channel->last_unlocked_time + g_settings.parentallock_zaptime * 60 > time_monotonic();
+	}
+	if (!streamsetup::asksForPin(facts))
 		goto out;
 
 	/* OK, let's ask for a PIN */
@@ -1198,40 +1313,58 @@ bool CChannelList::checkLockStatus(neutrino_msg_data_t data, bool pip)
 		g_RemoteControl->is_video_started = true;
 		g_RemoteControl->stopvideo();
 		//printf("stopped video\n");
+		/* In standby or under a film nobody sees the picture this is about.
+		   It stays held back, and the way back to it brings a new status. */
+		if (!CNeutrinoApp::getInstance()->showsLive())
+			return false;
+		/* The prompt for PiP is open: none opens over it, and the status comes
+		   again once that one has closed. A web channel asks as it starts, and
+		   its start would fail without the answer. */
+		if (!IS_WEBCHAN(live_id) &&
+		    CZapProtection::holdBack(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, g_RemoteControl->lockStatusData(data)))
+			return false;
 	}
-	zapProtection = new CZapProtection(g_settings.parentallock_pincode, data);
+	protection = new CZapProtection(g_settings.parentallock_pincode, data, !pip);
+	/* a lock status that comes in meanwhile is the live channel's and says nothing about PiP */
+	if (!pip)
+		zapProtection = protection;
 
-	if (zapProtection->check())
+	startvideo = protection->check();
+	/* the channels may have been loaded anew while the window was open */
+	channel = CServiceManager::getInstance()->FindChannel(channel_id);
+	if (channel && protection->entered)
 	{
 		// remember it for the next time
-		/* data < 0x100: lock age -> remember EPG ID */
-		if (data < 0x100)
-			(*chanlist)[selected]->last_unlocked_EPGid = g_RemoteControl->current_EPGid;
-		else
+		/* data < 0x100: lock age -> remember EPG ID. The programme on air on a
+		   pre-locked channel needs no second PIN for its age either */
+		if (data >= 0x100 || !running)
+			running = lockedProgramme(channel);
+		if (running)
+			channel->last_unlocked_EPGid = running;
+		if (facts.channel_locked)
 		{
-			/* data >= 0x100: pre-locked bouquet -> remember unlock time */
-			(*chanlist)[selected]->last_unlocked_time = time_monotonic();
+			/* pre-locked channel or bouquet -> remember unlock time, also
+			   where the prompt named the age of its programme */
+			channel->last_unlocked_time = time_monotonic();
 			int bnum = bouquetList->getActiveBouquetNumber();
 			/* unlock only real locked bouquet, not whole satellite or all channels! */
-			if (bnum >= 0 && bouquetList->Bouquets[bnum]->zapitBouquet &&
-			    bouquetList->Bouquets[bnum]->zapitBouquet->bLocked != g_settings.parentallock_defaultlocked)
-			{
-				/* unlock the whole bouquet */
-				int i;
-				for (i = 0; i < bouquetList->Bouquets[bnum]->channelList->getSize(); i++)
-					bouquetList->Bouquets[bnum]->channelList->getChannelFromIndex(i)->last_unlocked_time = (*chanlist)[selected]->last_unlocked_time;
-			}
+			if (bnum >= 0 && bnum < (int) bouquetList->Bouquets.size())
+				unlockBouquet(bouquetList->Bouquets[bnum]->zapitBouquet, channel_id, channel->last_unlocked_time);
 		}
 	}
-	else
+	else if (channel && !startvideo)
 	{
 		/* last_unlocked_time == 0 is the magic to tell zapTo() to not record the time.
 		   Without that, zapping to a locked channel twice would open it without the PIN */
-		(*chanlist)[selected]->last_unlocked_time = 0;
-		startvideo = false;
+		channel->last_unlocked_time = 0;
 	}
-	delete zapProtection;
-	zapProtection = NULL;
+	delete protection;
+	if (!pip)
+		zapProtection = NULL;
+	/* a timer or the network may have changed the channel as well: the picture of
+	   the new one waits for its own lock status */
+	if (!pip && g_RemoteControl->current_channel_id != live_id)
+		startvideo = false;
 
 out:
 	if (startvideo)
@@ -1239,7 +1372,7 @@ out:
 #if ENABLE_PIP
 		if (pip)
 		{
-			if (CNeutrinoApp::getInstance()->StartPip((*chanlist)[selected]->getChannelID()))
+			if (CNeutrinoApp::getInstance()->StartPip(channel_id))
 			{
 				calcSize();
 				paintBody();
@@ -1365,10 +1498,12 @@ void CChannelList::zapToChannel(CZapitChannel *channel, bool force)
 	}
 
 	/* we record when we switched away from a channel, so that the parental-PIN code can
-	   check for timeout. last_unlocked_time == 0 means: the PIN was not entered
-	   "tuned" is the *old* channel, before zap */
-	if (tuned < (*chanlist).size() && (*chanlist)[tuned]->last_unlocked_time != 0)
-		(*chanlist)[tuned]->last_unlocked_time = time_monotonic();
+	   check for timeout. last_unlocked_time == 0 means: the PIN was not entered.
+	   A channel still held back for the PIN was not open and keeps its time */
+	CZapitChannel *left = g_RemoteControl->is_video_started ?
+		CServiceManager::getInstance()->FindChannel(g_RemoteControl->current_channel_id) : NULL;
+	if (left && left->last_unlocked_time != 0)
+		left->last_unlocked_time = time_monotonic();
 
 	printf("**************************** CChannelList::zapToChannel me %p %s tuned %d new %s -> %" PRIx64 "\n", this, name.c_str(), tuned, channel->getName().c_str(), channel->getChannelID());
 	if(tuned < (*chanlist).size())
@@ -1530,6 +1665,9 @@ int CChannelList::numericZap(int key)
 	g_InfoViewer->setSwitchMode(CInfoViewer::IV_MODE_NUMBER_ZAP);
 
 	while(1) {
+		// it came in while a window was open over this zap
+		if (CNeutrinoApp::getInstance()->listViewsEnd())
+			break;
 		if (lastchan != chn) {
 			snprintf(valstr, sizeof(valstr), "%d", chn);
 			while(strlen(valstr) < maxchansize)
@@ -1628,6 +1766,9 @@ int CChannelList::numericZap(int key)
 
 CZapitChannel* CChannelList::getPrevNextChannel(int key, unsigned int &sl)
 {
+	if ((*chanlist).empty())
+		return NULL;
+
 	if(sl >= (*chanlist).size())
 		sl = (*chanlist).size()-1;
 
@@ -1698,11 +1839,20 @@ void CChannelList::virtual_zap_mode(bool up)
 	int epgpos = 0;
 
 	while(1) {
+		// it came in while a window was open over this zap
+		if (CNeutrinoApp::getInstance()->listViewsEnd())
+			break;
+		/* A reload empties the lists before it destroys the channels, and
+		   its message can come seconds later. */
+		if ((*chanlist).empty())
+			channel = NULL;
 		if (channel)
 			g_InfoViewer->showTitle(channel, true, epgpos);
 
 		epgpos = 0;
 		g_RCInput->getMsg(&msg, &data, 15*10); // 15 seconds, not user changable
+		if ((*chanlist).empty())
+			channel = NULL;
 
 		if ((msg == CRCInput::RC_left) || (msg == CRCInput::RC_right)) {
 			if (!bouquetList->Bouquets.empty())

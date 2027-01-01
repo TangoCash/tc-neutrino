@@ -163,6 +163,7 @@ CCInputDialogBase::CCInputDialogBase(const int &w,
 	cc_item_type.id = CC_ITEMTYPE_FRM_INPUT_DIALOG;
 	idb_title_locale = NONEXISTANT_LOCALE;
 	idb_save_locale = LOCALE_STRINGINPUT_SAVE;
+	idb_reveal_locale = NONEXISTANT_LOCALE;
 }
 
 void CCInputDialogBase::prepareWindow()
@@ -262,6 +263,7 @@ CCTextInputDialog::CCTextInputDialog(const std::string &title,
 	cid_keyboard = NULL;
 	cid_field_font_reference.clear();
 	cid_password_mode = false;
+	cid_revealed = false;
 	cid_enable_keyboard = false;
 	cid_allow_empty = true;
 	cid_saved = false;
@@ -276,6 +278,9 @@ void CCTextInputDialog::prepareDialog()
 {
 	prepareWindow();
 	resetFieldColors();
+	/* Dialogs are kept and opened again: what one user wanted to see must
+	 * not greet the next one. */
+	setRevealed(false);
 
 	if (!cid_built)
 	{
@@ -539,10 +544,10 @@ void CCTextInputDialog::layoutDialogItems()
 
 void CCInputDialogBase::initFooterButtons(const std::string &layout_name)
 {
-	/* With an on-screen keyboard the footer also names blue and setup:
-	 * the legacy keyboard showed caps and the layout name there, and a
-	 * key that is not written down might as well not exist. */
-	std::vector<button_label_cc> buttons(layout_name.empty() ? 4 : 6);
+	/* The colour keys stand side by side in the order of the remote
+	 * control. Cancel is not named here: the header shows the home key,
+	 * and sendButtonKey() answers for it. */
+	std::vector<button_label_cc> buttons(3);
 
 	buttons[0].button = NEUTRINO_ICON_BUTTON_RED;
 	buttons[0].locale = idb_save_locale;
@@ -560,26 +565,41 @@ void CCInputDialogBase::initFooterButtons(const std::string &layout_name)
 	buttons[2].btn_result = RES_CLEAR;
 	buttons[2].directKeys.push_back(CRCInput::RC_yellow);
 
-	buttons[3].button = NEUTRINO_ICON_BUTTON_HOME;
-	buttons[3].locale = LOCALE_MESSAGEBOX_CANCEL;
-	buttons[3].btn_result = RES_CANCEL;
-	buttons[3].directKeys.push_back(CRCInput::RC_home);
-	buttons[3].directKeys.push_back(CRCInput::RC_back);
+	/* in front of the setup key, as one of them may be the blue key */
+	buttons.insert(buttons.end(), idb_extra_buttons.begin(), idb_extra_buttons.end());
 
 	if (!layout_name.empty())
 	{
-		buttons[4].button = NEUTRINO_ICON_BUTTON_BLUE;
-		buttons[4].locale = LOCALE_STRINGINPUT_CAPS;
-		buttons[4].btn_result = RES_CAPS;
-		buttons[4].directKeys.push_back(CRCInput::RC_blue);
+		/* With an on-screen keyboard the footer also names blue and
+		 * setup: the legacy keyboard showed caps and the layout name
+		 * there, and a key that is not written down might as well not
+		 * exist. */
+		button_label_cc caps;
+		caps.button = NEUTRINO_ICON_BUTTON_BLUE;
+		caps.locale = LOCALE_STRINGINPUT_CAPS;
+		caps.btn_result = RES_CAPS;
+		caps.directKeys.push_back(CRCInput::RC_blue);
+		buttons.push_back(caps);
 
-		buttons[5].button = NEUTRINO_ICON_BUTTON_MENU;
-		buttons[5].text = layout_name;
-		buttons[5].btn_result = RES_LAYOUT;
-		buttons[5].directKeys.push_back(CRCInput::RC_setup);
+		button_label_cc layout;
+		layout.button = NEUTRINO_ICON_BUTTON_MENU;
+		layout.text = layout_name;
+		layout.btn_result = RES_LAYOUT;
+		layout.directKeys.push_back(CRCInput::RC_setup);
+		buttons.push_back(layout);
 	}
 
-	buttons.insert(buttons.end(), idb_extra_buttons.begin(), idb_extra_buttons.end());
+	if (idb_reveal_locale != NONEXISTANT_LOCALE)
+	{
+		button_label_cc reveal;
+		reveal.button = NEUTRINO_ICON_BUTTON_INFO_SMALL;
+		reveal.locale = idb_reveal_locale;
+		reveal.btn_result = RES_REVEAL;
+		reveal.directKeys.push_back(CRCInput::RC_info);
+		/* a remote may carry help in place of info */
+		reveal.directKeys.push_back(CRCInput::RC_help);
+		buttons.push_back(reveal);
+	}
 
 	getFooterObject()->setButtonLabels(buttons,
 		CFrameBuffer::getInstance()->scale2Res(20),
@@ -588,6 +608,10 @@ void CCInputDialogBase::initFooterButtons(const std::string &layout_name)
 
 int CCInputDialogBase::sendButtonKey(neutrino_msg_t msg)
 {
+	/* the home key of the header and its twin */
+	if (msg == CRCInput::RC_home || msg == CRCInput::RC_back)
+		return RES_CANCEL;
+
 	CComponentsFrmChain *container = getFooterObject()->getButtonChainObject();
 	if (!container)
 		return -1;
@@ -631,7 +655,7 @@ void CCTextInputDialog::syncDialogState()
 	cid_buffer.setFilterMode(cid_filter_mode);
 	cid_field->setBuffer(&cid_buffer);
 	applyFieldStyle();
-	cid_field->setPasswordMode(cid_password_mode);
+	cid_field->setPasswordMode(cid_password_mode && !cid_revealed);
 	cid_field->setPlaceholder(cid_placeholder);
 	/* Empty field: start on the keyboard, typing is what comes next.
 	 * An existing value keeps the field focused, so left/right edit
@@ -730,7 +754,8 @@ void CCTextInputDialog::focusFieldFromKeyboard()
 std::string CCTextInputDialog::getVfdText() const
 {
 	/* The field masks a password on screen; the VFD line has to do the
-	 * same or the secret scrolls over the front display in clear text. */
+	 * same or the secret scrolls over the front display in clear text.
+	 * Revealing is for the field alone and changes nothing here. */
 	if (cid_password_mode)
 		return std::string(cid_buffer.size(), '*');
 
@@ -883,8 +908,29 @@ void CCTextInputDialog::setValidator(const sigc::slot<bool, const std::string &,
 void CCTextInputDialog::enablePasswordMode(bool enable)
 {
 	cid_password_mode = enable;
+	setRevealed(false);
+	/* Before the first open the footer is built to match anyway */
+	if (cid_built)
+		refreshFooter();
+}
+
+void CCTextInputDialog::setRevealed(bool revealed)
+{
+	cid_revealed = cid_password_mode && revealed;
+	idb_reveal_locale = !cid_password_mode ? NONEXISTANT_LOCALE :
+		cid_revealed ? LOCALE_STRINGINPUT_HIDE : LOCALE_STRINGINPUT_SHOW;
 	if (cid_field)
-		cid_field->setPasswordMode(enable);
+		cid_field->setPasswordMode(cid_password_mode && !cid_revealed);
+}
+
+void CCTextInputDialog::toggleReveal()
+{
+	setRevealed(!cid_revealed);
+	refreshFooter();
+	/* Letters and stars differ in width, so the part of a long entry that
+	 * fits the field is worked out anew; paint() does that. An error the
+	 * dialog shows stays: the entry it is about has not changed. */
+	cid_field->paint(false);
 }
 
 void CCTextInputDialog::enableOnScreenKeyboard(bool enable)
@@ -913,14 +959,8 @@ void CCTextInputDialog::enableOnScreenKeyboard(bool enable)
 	getBodyObject()->removeCCItem(cid_keyboard);
 	cid_keyboard = NULL;
 	/* Blue and setup named keys of the keyboard: the footer goes back to
-	 * the buttons of a dialog without one. A painted footer is killed in
-	 * its own colour and painted again, as for a new save caption. */
-	const bool footer_painted = getFooterObject() && getFooterObject()->isPainted();
-	if (footer_painted)
-		getFooterObject()->kill(COL_MENUFOOT_PLUS_0);
-	initFooterButtons();
-	if (footer_painted && getFooterObject())
-		getFooterObject()->paint(false);
+	 * the buttons of a dialog without one. */
+	refreshFooter();
 	layoutDialogItems();
 }
 
@@ -958,17 +998,26 @@ void CCTextInputDialog::setExtraFooterButtons(const std::vector<button_label_cc>
 void CCTextInputDialog::setSaveButtonText(const neutrino_locale_t text)
 {
 	idb_save_locale = text;
-	if (!cid_built)
-		return;
+	/* Before the first open the footer is built with it anyway */
+	if (cid_built)
+		refreshFooter();
+}
 
-	/* As for a new keyboard layout: the rebuilt chain alone would leave
-	 * the old caption on a painted footer, so that one is killed in its
-	 * own colour first and painted again afterwards. */
-	const bool painted = getFooterObject() && getFooterObject()->isPainted();
-	if (painted)
-		getFooterObject()->kill(COL_MENUFOOT_PLUS_0, true);
+void CCTextInputDialog::refreshFooter()
+{
+	/* The rebuilt chain is centred anew around its captions, and the old
+	 * one drops without its pixels, so the footer is killed first, in its
+	 * own colour. Left to paint(), a footer that was painted by itself
+	 * before would be erased in colour 0: its repaint slot was bound
+	 * while it had no parent yet.
+	 * Whether it is on screen is asked of the window: paintCCItems() ends
+	 * with allowPaint(true) on each visible child, which clears the
+	 * child's own is_painted. */
+	const bool on_screen = isPainted();
+	if (on_screen)
+		getFooterObject()->kill(COL_MENUFOOT_PLUS_0);
 	initFooterButtons(cid_keyboard ? cid_keyboard->getLayoutName() : std::string());
-	if (painted && getFooterObject())
+	if (on_screen)
 		getFooterObject()->paint(false);
 }
 
@@ -1095,6 +1144,11 @@ int CCTextInputDialog::exec(CMenuTarget *parent, const std::string & /*actionKey
 	bool loop = true;
 	while (loop)
 	{
+		if (!stillAsked())
+		{
+			res = cid_exit_result;
+			break;
+		}
 		/* a message held for the bouquet editors below closes the input
 		   unsaved, without asking */
 		if (CNeutrinoApp::getInstance()->systemMsgWaiting())
@@ -1226,18 +1280,12 @@ int CCTextInputDialog::exec(CMenuTarget *parent, const std::string & /*actionKey
 						if (cid_keyboard)
 						{
 							cid_keyboard->toggleLayout();
-							/* The rebuilt chain is re-centered
-							 * around the new layout name and the
-							 * old container drops without its
-							 * pixels; a plain repaint would skip
-							 * paintInit() on the painted footer.
-							 * Kill it first, in its own colour. */
-							if (getFooterObject())
-								getFooterObject()->kill(COL_MENUFOOT_PLUS_0);
-							initFooterButtons(cid_keyboard->getLayoutName());
-							if (getFooterObject())
-								getFooterObject()->paint(false);
+							/* the footer names the layout */
+							refreshFooter();
 						}
+						break;
+					case RES_REVEAL:
+						toggleReveal();
 						break;
 					default:
 						/* Every result this dialog does not name is

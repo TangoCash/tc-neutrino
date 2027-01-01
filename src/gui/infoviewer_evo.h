@@ -112,8 +112,6 @@ private:
 	int            ChanNumWidth;
 	void           PaintChanNumber();
 
-	CSectionsdClient::CurrentNextInfo oldinfo;
-	t_channel_id   current_epg_id;
 
 #if !HAVE_CST_HARDWARE
 	COSDSlider	slider;
@@ -162,7 +160,6 @@ private:
 	std::string eventname;
 	void show_current_next(bool new_chan, int  epgpos);
 	void check_channellogo_ca_SettingsChange();
-	void sendNoEpg(const t_channel_id channel_id);
 	bool showLivestreamInfo();
 	/* the stream info on the event lines, for the GUI's thread alone */
 	std::string _livestreamInfo1;
@@ -274,7 +271,6 @@ public:
 	void lookAheadEPG(const int ChanNum, const std::string & Channel, const t_channel_id new_channel_id = 0, const bool calledFromNumZap = false); //alpha: fix for nvod subchannel update
 	void	killTitle() override;
 	void	updateMovieProgress(int percent) override;
-	void	getEPG(const t_channel_id for_channel_id, CSectionsdClient::CurrentNextInfo &info) override;
 
 	void	showSubchan() override;
 	//void	Set_CA_Status(int Status);

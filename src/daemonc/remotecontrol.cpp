@@ -41,10 +41,12 @@
 #include <neutrino.h>
 #include <gui/infoviewer.h>
 #include <gui/movieplayer.h>
+#include <gui/widget/menue.h>
 
 #include <driver/record.h>
 #include <driver/abstime.h>
 #include <driver/display.h>
+#include <driver/pinrules.h>
 #include <libdvbsub/dvbsub.h>
 #include <libtuxtxt/teletext.h>
 
@@ -100,6 +102,7 @@ CRemoteControl::CRemoteControl()
 	current_channel_num = -1;
 
 	zap_completion_timeout = 0;
+	zap_mark = 0;
 
 	current_EPGid =	0;
 	memset(&current_PIDs.PIDs, 0, sizeof(current_PIDs.PIDs));
@@ -112,6 +115,22 @@ CRemoteControl::CRemoteControl()
 	//next_EPGid = 	0;
 	are_subchannels = false;
 	has_unresolved_ctags = false;
+}
+
+/* Whether a lock status is to ask for the PIN of the channel. A web channel
+   asks as it starts, and a PIN given for a lock status would not start it. */
+bool CRemoteControl::waitsForPin() const
+{
+	return !is_video_started && !IS_WEBCHAN(current_channel_id);
+}
+
+/* The message waits behind the keys, and one of them can zap away before it
+   is read. */
+void CRemoteControl::postLockStatus(const int status)
+{
+	// one kept under the prompt for PiP can be about a programme that has ended
+	CZapProtection::dropHeld(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS);
+	g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, lockStatusData(status), false);
 }
 
 int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data)
@@ -140,17 +159,17 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 				g_InfoViewer->chanready = 1;
 			}
 			// for CHANGETOLOCKED, we don't need to wait for EPG to arrive...
-			if ((!is_video_started) && (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED))
-				g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x100, false);
+			if (waitsForPin() && (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED))
+				postLockStatus(0x100);
 
 			// check epg fsk in onsignal mode
-			if ((!is_video_started) && (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_ONSIGNAL))
+			if (waitsForPin() && (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_ONSIGNAL))
 			{
 				CSectionsdClient::responseGetCurrentNextInfoChannelID currentNextInfo;
-				CEitManager::getInstance()->getCurrentNextServiceKey(current_channel_id, currentNextInfo);
+				CEitManager::getInstance()->getCurrentNextServiceKey(currentEpgID(), currentNextInfo);
 				if (currentNextInfo.current_fsk && currentNextInfo.current_fsk >= g_settings.parentallock_lockage)
 				{
-					g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x100, false);
+					postLockStatus(0x100);
 				}
 			}
 		}
@@ -166,16 +185,25 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 			{
 				t_channel_id new_id = *(t_channel_id *)data;
 				CZapitChannel *channel = CServiceManager::getInstance()->FindChannel(new_id);
-				is_video_started = true;
 				if (channel)
 				{
 					current_channel_name = channel->getName();
 					current_channel_num = channel->number;
-					if (channel->Locked() != g_settings.parentallock_defaultlocked)
-						stopvideo();
 				}
 				CVFD::getInstance()->showServicename(current_channel_name, current_channel_num); // UTF-8
 				current_channel_id = new_id;
+				current_sub_channel_id = 0;
+				zap_mark++;
+				/* zapit plays no channel while a picture is held back for the PIN:
+				   hold this one back in its place, or let it go */
+				if (channel && streamsetup::pinNeeded(g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER,
+								      channel->Locked(), g_settings.parentallock_defaultlocked != 0))
+				{
+					is_video_started = true;
+					stopvideo();
+				}
+				else if (channel)
+					startvideo();
 
 				current_EPGid = 0;
 				//next_EPGid = 0;
@@ -191,11 +219,15 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 				needs_nvods = (msg == NeutrinoMessages:: EVT_ZAP_ISNVOD);
 
 				CNeutrinoApp::getInstance()->adjustToChannelID(current_channel_id);
+				/* its EPG may be in already, and no message follows then */
+				g_InfoViewer->forgetEPG();
+				if (msg != NeutrinoMessages::EVT_ZAP_FAILED)
+					g_InfoViewer->reportEPG();
 				if (g_InfoViewer->is_visible)
 					g_RCInput->postMsg(NeutrinoMessages::SHOW_INFOBAR, 0);
 			}
-			if ((!is_video_started) && (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED))
-				g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x100, false);
+			if (waitsForPin() && (g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED))
+				postLockStatus(0x100);
 		}
 		else if ((msg == NeutrinoMessages::EVT_ZAP_SUB_COMPLETE) || (msg == NeutrinoMessages:: EVT_ZAP_SUB_FAILED))
 		{
@@ -222,29 +254,40 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 			return messages_return::handled;
 
 		const CSectionsdClient::CurrentNextInfo info_CN = g_InfoViewer->getCurrentNextInfo();
-		if ((info_CN.current_uniqueKey >> 16) == (current_channel_id & 0xFFFFFFFFFFFFULL) || (info_CN.current_uniqueKey >> 16) == (current_sub_channel_id & 0xFFFFFFFFFFFFULL))
+		const t_channel_id epg_service = info_CN.current_uniqueKey >> 16;
+		if (epg_service != 0 && epg_service == (currentEpgID() & 0xFFFFFFFFFFFFULL))
 		{
 			// CURRENT-EPG for current channel arrived!;
+			/* It can be the EPG of another channel. The tracks and the
+			   subservices belong to the signal, and only the channel's own
+			   EPG knows them. */
+			const bool own_epg = epg_service == (current_channel_id & 0xFFFFFFFFFFFFULL);
 			CVFD::getInstance()->setEPGTitle(info_CN.current_name);
+			const bool next_programme = current_EPGid != 0 && info_CN.current_uniqueKey != current_EPGid;
 			if (info_CN.current_uniqueKey != current_EPGid)
 			{
-				if (current_EPGid != 0)
+				if (next_programme)
 				{
 					// ist nur ein neues Programm, kein neuer Kanal
-					// PIDs neu holen
-					g_Zapit->getPIDS(current_PIDs);
-					// APID Bearbeitung neu anstossen
-					has_unresolved_ctags = true;
+					if (own_epg)
+					{
+						// PIDs neu holen
+						g_Zapit->getPIDS(current_PIDs);
+						// APID Bearbeitung neu anstossen
+						has_unresolved_ctags = true;
+					}
 					// infobar indicate on epg change
 					g_InfoViewer->showEpgInfo();
 				}
 
 				current_EPGid = info_CN.current_uniqueKey;
 
-				if (has_unresolved_ctags)
-					processAPIDnames();
+				/* After a zap the track was chosen already, by the language
+				   codes that the names have replaced by now. */
+				if (own_epg && has_unresolved_ctags)
+					processAPIDnames(next_programme);
 
-				if (selected_subchannel <= 0 && info_CN.flags & CSectionsdClient::epgflags::current_has_linkagedescriptors)
+				if (own_epg && selected_subchannel <= 0 && info_CN.flags & CSectionsdClient::epgflags::current_has_linkagedescriptors)
 				{
 					subChannels.clear();
 					getSubChannels();
@@ -254,18 +297,17 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 					getNVODs();
 			}
 
-			// is_video_started is only false if channel is locked
-			if ((!is_video_started) &&
-				(info_CN.current_fsk == 0 || g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED))
-				g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x100, false);
-			else
-				g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, info_CN.current_fsk, false);
+			CZapitChannel *channel = CServiceManager::getInstance()->FindChannel(current_channel_id);
+			const int status = streamsetup::lockStatus(!is_video_started, (unsigned char) info_CN.current_fsk,
+				!channel || channel->Locked() != g_settings.parentallock_defaultlocked, next_programme,
+				g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_CHANGETOLOCKED);
+			postLockStatus(status);
 		}
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_NEXTEPG)
 	{
-		if ((*(t_channel_id *)data) != current_channel_id)
+		if ((*(t_channel_id *)data) != (current_channel_id & 0xFFFFFFFFFFFFULL))
 			return messages_return::handled;
 #if 0
 		const CSectionsdClient::CurrentNextInfo info_CN = g_InfoViewer->getCurrentNextInfo();
@@ -277,7 +319,7 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 		}
 #endif
 		if (!is_video_started)
-			g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x100, false);
+			postLockStatus(0x100);
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::EVT_NOEPG_YET)
@@ -285,7 +327,7 @@ int CRemoteControl::handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data
 		if ((*(t_channel_id *)data) == (current_channel_id & 0xFFFFFFFFFFFFULL))
 		{
 			if (!is_video_started)
-				g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x100, false);
+				postLockStatus(0x100);
 		}
 		return messages_return::handled;
 	}
@@ -450,7 +492,7 @@ void CRemoteControl::getNVODs()
 	}
 }
 
-void CRemoteControl::processAPIDnames()
+void CRemoteControl::processAPIDnames(const bool choose)
 {
 	has_unresolved_ctags = false;
 	has_ac3 = false; //use in infoviewer
@@ -462,7 +504,7 @@ void CRemoteControl::processAPIDnames()
 	const char *desc;
 	char lang[4];
 
-	if (g_settings.auto_lang && (current_PIDs.APIDs.size() > 1))
+	if (choose && g_settings.auto_lang && (current_PIDs.APIDs.size() > 1))
 	{
 		// first we check prefs to find pid according to pref index
 		for (int i = 0; i < 3; i++)
@@ -478,7 +520,6 @@ void CRemoteControl::processAPIDnames()
 					lang[3] = 0;
 					desc = lang;
 				}
-				// processAPIDnames called 2 times, TODO find better way to detect second call
 				if (strlen(desc) != 3)
 					continue;
 				if (g_settings.pref_lang[i].empty())
@@ -572,18 +613,15 @@ void CRemoteControl::processAPIDnames()
 #endif
 	if (has_unresolved_ctags)
 	{
-		if (current_EPGid == 0)
-		{
-			const CSectionsdClient::CurrentNextInfo info_CN = g_InfoViewer->getCurrentNextInfo();
-			if ((info_CN.current_uniqueKey >> 16) == (current_channel_id & 0xFFFFFFFFFFFFULL))
-			{
-				current_EPGid = info_CN.current_uniqueKey;
-			}
-		}
-		if (current_EPGid != 0)
+		/* The tags stand in the programme the channel sends. Often that is in
+		   while its message is still to come, and a second run with the
+		   message would no longer find the preferred languages. */
+		CSectionsdClient::CurrentNextInfo info_CN;
+		CEitManager::getInstance()->getCurrentNextServiceKey(current_channel_id, info_CN);
+		if (info_CN.current_uniqueKey != 0)
 		{
 			CSectionsdClient::ComponentTagList tags;
-			if (CEitManager::getInstance()->getComponentTagsUniqueKey(current_EPGid, tags))
+			if (CEitManager::getInstance()->getComponentTagsUniqueKey(info_CN.current_uniqueKey, tags))
 			{
 				has_unresolved_ctags = false;
 
@@ -634,7 +672,7 @@ void CRemoteControl::processAPIDnames()
 #endif
 		setAPID(pref_found);
 	}
-	else if (ac3_found >= 0)
+	else if (choose && ac3_found >= 0)
 	{
 #ifdef APID_DEBUG
 		printf("Neutrino: set apid name= %s pid= %X\n", current_PIDs.APIDs[ac3_found].desc, current_PIDs.APIDs[ac3_found].pid);
@@ -738,8 +776,12 @@ void CRemoteControl::zapTo_ChannelID(const t_channel_id channel_id, const std::s
 		stopvideo();
 
 	current_sub_channel_id = 0;
+	zap_mark++;
 	current_EPGid = 0;
 	//next_EPGid = 0;
+	/* The first EPG after a zap has to be reported, also when it is the
+	   programme reported last: a picture held back waits for it. */
+	g_InfoViewer->forgetEPG();
 
 	memset(&current_PIDs.PIDs, 0, sizeof(current_PIDs.PIDs));
 
@@ -781,6 +823,12 @@ void CRemoteControl::zapTo_ChannelID(const t_channel_id channel_id, const std::s
 	current_channel_id = channel_id;
 	current_channel_name = channame;
 	current_channel_num = channum;
+}
+
+t_channel_id CRemoteControl::currentEpgID() const
+{
+	CZapitChannel *channel = CServiceManager::getInstance()->FindChannel(current_channel_id);
+	return channel ? channel->getEpgID() : current_channel_id;
 }
 
 void CRemoteControl::startvideo()

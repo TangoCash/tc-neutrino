@@ -738,9 +738,16 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 	ResetMDb();
 
 	t_channel_id epg_id = channel_id;
-	CZapitChannel * channel = CServiceManager::getInstance()->FindChannel(channel_id);
-	if (channel)
-		epg_id = channel->getEpgID();
+	std::string file_name; // of the channel, for a cover: the answer of zapit below ends after 39 bytes
+	{
+		CServiceManager::ChannelGuard guard;
+		CZapitChannel * channel = CServiceManager::getInstance()->FindChannel(channel_id);
+		if (channel)
+		{
+			epg_id = channel->getEpgID();
+			file_name = channel->getName();
+		}
+	}
 	if (!mp_info)
 		GetEPGData(epg_id, id, &startzeit);
 
@@ -971,7 +978,8 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 		int timeout = g_settings.timing[SNeutrinoSettings::TIMING_EPG];
 		uint64_t timeoutEnd = CRCInput::calcTimeoutEnd(timeout);
 
-		while (loop)
+		// a list change or a lock that came in under a window ends the view with the list below it
+		while (loop && !CNeutrinoApp::getInstance()->listViewsEnd())
 		{
 			g_RCInput->getMsgAbsoluteTimeout( &msg, &data, &timeoutEnd );
 			if ( msg <= CRCInput::RC_MaxRC )
@@ -1473,7 +1481,7 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 								picname = movie_filename.substr(0, _pos) + ".jpg";
 						}
 						else
-							picname = CMDBTools::getInstance()->getFilename(channel, epgData.eventID);
+							picname = CMDBTools::getInstance()->getFilename(file_name, epgData.eventID);
 
 						CFileHelpers fh;
 						if (!fh.copyFile(poster.c_str(), picname.c_str(), 0644))
@@ -1504,6 +1512,9 @@ int CEpgData::show(const t_channel_id channel_id, uint64_t a_id, time_t* a_start
 				}
 			}
 		}
+		if (CNeutrinoApp::getInstance()->listViewsEnd())
+			res = menu_return::RETURN_EXIT_ALL;
+
 		hide();
 		fader.StopFade();
 		if(epgTextSwitchClear)

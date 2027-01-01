@@ -24,7 +24,7 @@
 class CChangeObserver;
 
 /**
- * Shared skeleton of the modern input dialogs: window chrome, the four
+ * Shared skeleton of the modern input dialogs: window chrome, the common
  * footer buttons and the key dispatch that turns a keypress into one of
  * their results.
  *
@@ -45,6 +45,8 @@ class CCInputDialogBase : public CMenuTarget, public CComponentsWindow
 			RES_CANCEL,
 			RES_CAPS,
 			RES_LAYOUT,
+			///shows a masked entry in plain text, or masks it again
+			RES_REVEAL,
 			///first result free for the buttons a derived dialog adds
 			RES_USER = 32
 		};
@@ -68,20 +70,27 @@ class CCInputDialogBase : public CMenuTarget, public CComponentsWindow
 		///applies header, body and footer colours; call again after every Refresh()
 		void applyDialogStyle();
 
-		///fills the footer with save/backspace/clear/cancel and their direct keys
+		///fills the footer with save/backspace/clear and their direct keys
 		void initFooterButtons(const std::string &layout_name = std::string());
 
 		/**
-		 * Buttons initFooterButtons() appends behind its own. Data, not a
-		 * virtual call: the footer is first built in the constructor,
-		 * where a derived class is not there yet to be asked.
+		 * Buttons initFooterButtons() puts behind the yellow key. Kept
+		 * as data: a dialog names them before it opens for the first
+		 * time, when the footer has no buttons yet.
 		 */
 		std::vector<button_label_cc> idb_extra_buttons;
 
 		///caption of the red key; LOCALE_STRINGINPUT_SAVE unless a dialog sets another
 		neutrino_locale_t idb_save_locale;
 
-		///returns the button_result_t a key belongs to, or -1 if no button claims it
+		/**
+		 * Caption of the info key, which shows a masked entry in plain
+		 * text or masks it again. NONEXISTANT_LOCALE, the default,
+		 * leaves the key out of the footer and unclaimed.
+		 */
+		neutrino_locale_t idb_reveal_locale;
+
+		///returns the button_result_t a key belongs to, RES_CANCEL for home and back, or -1 if no button claims it
 		int sendButtonKey(neutrino_msg_t msg);
 
 		/**
@@ -103,8 +112,8 @@ class CCInputDialogBase : public CMenuTarget, public CComponentsWindow
 		 * only paint() takes off the screen: such a caller has to ask
 		 * both halves and repaint when either says yes.
 		 *
-		 * Results this does not own - save, cancel, caps, layout -
-		 * return false and stay the caller's business.
+		 * Results this does not own - save, cancel, caps, layout,
+		 * reveal - return false and stay the caller's business.
 		 */
 		bool applyBufferResult(int btn_res, CCInputBuffer *buffer);
 
@@ -180,6 +189,8 @@ class CCTextInputDialog : public CCInputDialogBase
 		std::string cid_placeholder;
 		std::string cid_field_font_reference;
 		bool cid_password_mode;
+		///the user has turned the masked field to plain text; every open takes it back
+		bool cid_revealed;
 		bool cid_enable_keyboard;
 		bool cid_allow_empty;
 		bool cid_saved;
@@ -212,6 +223,11 @@ class CCTextInputDialog : public CCInputDialogBase
 		bool save();
 		///readies window, items and footer for an open; the items are built at the first one
 		void prepareDialog();
+		///builds the footer buttons anew, on screen too while the dialog is open
+		void refreshFooter();
+		///plain text or stars in the field of a masked entry, and the caption that goes with it
+		void setRevealed(bool revealed);
+		void toggleReveal();
 		void applyHookResult(int hook, bool &loop, int &res);
 		int getTimeoutSec() const;
 
@@ -244,6 +260,12 @@ class CCTextInputDialog : public CCInputDialogBase
 		 * on-screen keyboard takes while it has the focus.
 		 */
 		virtual int onDialogMsg(neutrino_msg_t /*msg*/, neutrino_msg_data_t /*data*/) { return HOOK_PASS; }
+		/**
+		 * Asked before each message is read. false closes the dialog
+		 * unsaved, with the result of setExitResult(), and leaves that
+		 * message to whoever reads next.
+		 */
+		virtual bool stillAsked() { return true; }
 		///gets the footer results this class has no meaning for, RES_USER and up
 		virtual int onButtonResult(int /*btn_res*/) { return HOOK_PASS; }
 		///runs after a glyph typed on the remote went into the buffer
@@ -267,7 +289,7 @@ class CCTextInputDialog : public CCInputDialogBase
 		///the field's colours while it shows something special; resetFieldColors() undoes it
 		void setFieldColors(fb_pixel_t text, fb_pixel_t body, fb_pixel_t body_focus);
 		void resetFieldColors();
-		///replaces the buttons appended behind the shared four
+		///replaces the buttons a dialog adds behind the yellow key
 		void setExtraFooterButtons(const std::vector<button_label_cc> &buttons);
 		///replaces the caption of the red key; what the key does stays the same
 		void setSaveButtonText(const neutrino_locale_t text);
@@ -329,6 +351,15 @@ class CCTextInputDialog : public CCInputDialogBase
 		 * the message box.
 		 */
 		void setValidator(const sigc::slot<bool, const std::string &, std::string &> &validator);
+		/**
+		 * Masks the entry: one '*' per character in the field, in a menu
+		 * row without text of its own and on the front display.
+		 *
+		 * The footer then offers the info key, which turns the field to
+		 * plain text and back for as long as the dialog is open. Every
+		 * open starts masked, and the menu row and the front display
+		 * stay masked throughout.
+		 */
 		void enablePasswordMode(bool enable = true);
 
 		/**

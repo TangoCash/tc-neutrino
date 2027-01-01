@@ -100,7 +100,6 @@ public:
 	/* the progress of what showMovieTitle() shows, the bar alone */
 	virtual void	updateMovieProgress(int /*percent*/) {}
 	virtual void	showSubchan() = 0;
-	virtual void	getEPG(const t_channel_id for_channel_id, CSectionsdClient::CurrentNextInfo &info) = 0;
 	virtual int	handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data) = 0;
 	virtual bool	hasTimeout() = 0;
 	virtual void	changePB() = 0;
@@ -133,7 +132,14 @@ public:
 		setSwitchMode(IV_MODE_DEFAULT);
 	}
 
-	CSectionsdClient::CurrentNextInfo getCurrentNextInfo() const { return info_CurrentNext; }
+	/* Looks up the EPG of the live channel, whatever the bar shows, and sends
+	   a message where it is not the one reported last. The message that there
+	   is none stays out with only_known. */
+	void	reportEPG(const bool only_known = false);
+	/* the next EPG is reported in any case */
+	void	forgetEPG();
+	/* of the live channel, as reported last */
+	CSectionsdClient::CurrentNextInfo getCurrentNextInfo() const { return live_info; }
 
 	/* What the web channel that plays says about its stream: title and
 	   data, empty while nothing is known. The displays ask from threads of
@@ -156,8 +162,16 @@ public:
 	sigc::signal<void> OnEnableRadiotext;
 
 protected:
+	void	followLive();
+	virtual void	showLcdPercentOver() = 0;
+
+	/* what the bar shows, and the front display with it; without a bar it is
+	   the live channel */
 	t_channel_id	current_channel_id;
+	t_channel_id	current_epg_id;
 	CSectionsdClient::CurrentNextInfo info_CurrentNext;
+	/* the EPG of the live channel, see reportEPG() */
+	CSectionsdClient::CurrentNextInfo live_info;
 	uint32_t	lcdUpdateTimer;
 	int		zap_mode;
 };

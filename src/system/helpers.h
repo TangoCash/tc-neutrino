@@ -120,6 +120,10 @@ class CAtomicFileWriter
 		FILE       *fh;
 };
 
+/* Puts a copy of from in the place of to, through a CAtomicFileWriter: unless
+   the copy is whole, to keeps what it held. Answers like commit(). */
+bool copyFileAtomic(const std::string &from, const std::string &to) __attribute__((warn_unused_result));
+
 void wakeup_hdd(const char *hdd_dir, bool msg = false);
 int check_dir(const char *dir, bool allow_tmp = false);
 bool get_fs_usage(const char *dir, uint64_t &btotal, uint64_t &bused, long *bsize = NULL);
@@ -270,14 +274,7 @@ std::string downloadUrlToRandomFile(std::string url, std::string directory = "/t
 std::string downloadUrlToLogo(std::string url, std::string directory = "/tmp", t_channel_id channel_id = 0, unsigned int timeout = 1);
 
 // curl
-struct MemoryStruct
-{
-	char *memory;
-	size_t size;
-};
-
 size_t CurlWriteToString(void *ptr, size_t size, size_t nmemb, void *data);
-size_t WriteMemoryCallback(void *ptr, size_t size, size_t nmemb, void *data);
 
 std::string encodeUrl(std::string txt);
 std::string decodeUrl(std::string url);

@@ -150,6 +150,8 @@ private:
 	void runQueuedReloads();
 	bool				deferred_deepstandby;
 	uint32_t			deferred_recheck_timer;
+	uint32_t			pip_timer;
+	void closeLockedPip();
 	bool				webchannels_boot_check_done;
 	uint32_t			webchannels_retry_timer;
 	uint32_t			xmltv_delay_timer;
@@ -164,6 +166,11 @@ private:
 	bool				favorites_changed;
 	bool				bouquets_changed;
 	bool				channels_init;
+	// The change of the lists kept for the open list views, 0 while none is.
+	neutrino_msg_t			list_change;
+	bool keepListChange(const neutrino_msg_t msg);
+	// The remote control is to be locked once the open list views have closed.
+	bool				rc_lock_waits;
 	bool                            timer_wakeup;
 	// A reload of the settings asked for while a string input was open.
 	bool				reload_setup_pending;
@@ -241,27 +248,6 @@ public:
 	static bool postToScreens(neutrino_msg_t msg, neutrino_msg_data_t data);
 
 	void channelsInit(bool bOnly = false);
-	/* The selected channel of the GUI's channel list, copied under the
-	   channel lock for a thread beside the main loop: the lists are swapped
-	   and the channels freed under that lock. False while there is no list
-	   or no selected entry. */
-	bool copyActiveChannel(t_channel_id &id, t_channel_id &epg_id, int &number, std::string *name = NULL);
-	/* List views open on screen, and zaps through a list: they hand
-	   messages on to handleMsg, in their own loop or in that of a window
-	   they show, and use their lists afterwards, so standbyMode leaves the
-	   reload of the SDT changes, which deletes the lists, for later while
-	   one is. */
-	std::atomic<int> list_views_open;
-	// Counts a list view or a zap as open for its scope.
-	class ListViewOpen
-	{
-		public:
-			ListViewOpen() { CNeutrinoApp::getInstance()->list_views_open++; }
-			~ListViewOpen() { CNeutrinoApp::getInstance()->list_views_open--; }
-		private:
-			ListViewOpen(const ListViewOpen &);
-			ListViewOpen &operator=(const ListViewOpen &);
-	};
 	/* lock_held: the caller holds the channel lock, the full reload does */
 	void invalidateChannelLists(bool lock_held = false);
 	int run(int argc, char **argv);
@@ -272,11 +258,12 @@ public:
 	void StartAVInputPiP();
 	void StopAVInputPiP();
 #endif
-	int pip_recalc_pos_x(int x);
-	int pip_recalc_pos_y(int y);
 	// Where a window of these values is placed, for one not in the settings yet.
 	static int pip_recalc_pos_x(int x, int width, int pos);
 	static int pip_recalc_pos_y(int y, int height, int pos);
+	/* puts a PiP window where the settings want it in that mode: radio has
+	   a place and a size of its own, and Quad PiP one for each window */
+	void placePip(int for_mode, int pip = 0);
 	void pip_rotate(int cw);
 #endif
 
@@ -324,9 +311,10 @@ public:
 	bool takeBouquetEdit(coreapi::editgate::BoxEdit &edit);
 	/* While one lives, handleMsg holds back standby, shutdown, a reboot or
 	   restart and the other messages CHeldMessages names, instead of running
-	   them under windows that keep unsaved changes; the windows close first,
-	   asking systemMsgWaiting() before they read. As it ends, it puts what was
-	   held ahead of everything else, in the order it came. */
+	   them under windows that keep unsaved changes, or while the start has
+	   not set the mode yet; the windows close first, asking
+	   systemMsgWaiting() before they read. As it ends, it puts what was held
+	   ahead of everything else, in the order it came. */
 	class SystemMsgHold
 	{
 		public:
@@ -336,6 +324,36 @@ public:
 			SystemMsgHold(const SystemMsgHold &);
 			SystemMsgHold &operator=(const SystemMsgHold &);
 	};
+	/* The selected channel of the GUI's channel list, copied under the
+	   channel lock for a thread beside the main loop: the lists are swapped
+	   and the channels freed under that lock. False while there is no list
+	   or no selected entry. */
+	bool copyActiveChannel(t_channel_id &id, t_channel_id &epg_id, int &number, std::string *name = NULL);
+	/* List views open on screen, and zaps through a list: they hand
+	   messages on to handleMsg, in their own loop or in that of a window
+	   they show, and use their lists afterwards. While one is, handleMsg
+	   keeps a change of the lists, which deletes them, and standbyMode
+	   leaves the reload of the SDT changes for later. */
+	std::atomic<int> list_views_open;
+	/* Counts a list view or a zap as open for its scope. The last one to
+	   close sends again what was kept for it. */
+	class ListViewOpen
+	{
+		public:
+			ListViewOpen() { CNeutrinoApp::getInstance()->list_views_open++; }
+			~ListViewOpen();
+		private:
+			ListViewOpen(const ListViewOpen &);
+			ListViewOpen &operator=(const ListViewOpen &);
+	};
+	/* A change of the lists, or a lock of the remote control, waits for the open
+	   views to close: it came in the loop of a window over them. A view asks
+	   before it goes on with its list. */
+	bool listViewsEnd() const { return list_change != 0 || rc_lock_waits; }
+	bool listChangeWaits() const { return list_change != 0; }
+	/* InitZapper has yet to set the mode and to build the channel lists: the
+	   box cannot change its mode, go into standby or zap. */
+	bool stillStarting() const { return mode == NeutrinoModes::mode_unknown || !channelList; }
 	// A message is held, and the windows open on screen are to close.
 	bool systemMsgWaiting() const { return held_msgs.waiting(); }
 	// A SystemMsgHold lives.
@@ -373,6 +391,9 @@ public:
 	void StopSubtitles(bool enable_glcd_mirroring = true);
 	void StartSubtitles(bool show = true);
 	bool StartPip(const t_channel_id channel_id, int pip = 0);
+	void StartRadioPip();
+	/* to be called by whoever starts PiP other than by StartPip */
+	void watchPip();
 	void SelectSubtitles();
 	void showInfo(void);
 	void showMainMenu(void);
@@ -390,10 +411,14 @@ public:
 	bool ownPainterOpen() { return channelList_painted || mode == NeutrinoModes::mode_pic || mode == NeutrinoModes::mode_ts; }
 	void zapTo(t_channel_id channel_id);
 	bool zapPossible(const t_channel_id channel_id);
+	/* whether the box shows the live channel, and not a film or another
+	   function in its place, or nothing in standby */
+	bool showsLive() const;
 	bool wakeupFromStandby(void);
 	void standbyToStandby(void);
 	bool hasPendingRecording(void);
 	void tryDeferredDeepStandby(void);
+	bool refusedWhileStarting(const neutrino_msg_t msg) const;
 	void lockPlayBack(bool blank = true);
 	void stopPlayBack(bool lock = false);
 	/* mirror_deferred: handed on to SetChannelMode() */

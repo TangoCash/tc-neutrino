@@ -71,7 +71,10 @@
 #include <coreapi/settings/menuspec.h>
 
 #include <libnet.h>
-#include <libiw/iwscan.h>
+#ifdef ENABLE_BLUETOOTH
+#include <gui/bluetooth_setup.h>
+#endif
+#include <gui/wlan_setup.h>
 #include <libconfigfile/configfile.h>
 
 #ifdef ENABLE_NI_WEB
@@ -85,6 +88,9 @@ CNetworkSetup::CNetworkSetup(int wizard_mode)
 	networkConfig = CNetworkConfig::getInstance();
 
 	is_wizard = wizard_mode;
+	settings_written = true;
+	wlan_item = NULL;
+	broadcast_item = NULL;
 
 	width = 40;
 
@@ -117,9 +123,14 @@ int CNetworkSetup::exec(CMenuTarget *parent, const std::string &actionKey)
 
 	if (actionKey == "networkapply")
 	{
-		applyNetworkSettings();
+		/* what was refused stays in the menu to be corrected */
+		if (!applyNetworkSettings())
+			return res;
 		readNetworkSettings();
-		backupNetworkSettings();
+		/* what was not written may still have to be restored */
+		if (settings_written)
+			backupNetworkSettings();
+		updateWlan();
 		return res;
 	}
 	else if (actionKey == "networktest")
@@ -132,10 +143,21 @@ int CNetworkSetup::exec(CMenuTarget *parent, const std::string &actionKey)
 		showCurrentNetworkSettings();
 		return res;
 	}
-	else if (actionKey == "scanssid")
+	else if (actionKey == "wlan")
 	{
-		return showWlanList();
+		CWlanSetup wlan;
+		res = wlan.exec(parent, "");
+		refreshNetworkSettings();
+		updateWlan();
+		return res;
 	}
+#ifdef ENABLE_BLUETOOTH
+	else if (actionKey == "bluetooth")
+	{
+		CBluetoothSetup bluetooth;
+		return bluetooth.exec(parent, "");
+	}
+#endif
 #ifdef ENABLE_GUI_MOUNT
 	else if (actionKey == "networkmounts")
 	{
@@ -155,6 +177,7 @@ int CNetworkSetup::exec(CMenuTarget *parent, const std::string &actionKey)
 		if (result ==  CMsgBox::mbrYes)
 		{
 			restoreNetworkSettings();
+			updateWlan();
 		}
 		return res;
 	}
@@ -170,16 +193,19 @@ void CNetworkSetup::readNetworkSettings()
 	network_automatic_start = networkConfig->automatic_start;
 	network_dhcp 		= networkConfig->inet_static ? NETWORK_DHCP_OFF : NETWORK_DHCP_ON;
 
+	readNetworkAddresses();
+	network_hostname	= networkConfig->hostname;
+	mac_addr		= networkConfig->mac_addr;
+}
+
+void CNetworkSetup::readNetworkAddresses()
+{
 	network_address		= networkConfig->address;
 	network_netmask		= networkConfig->netmask;
 	network_broadcast	= networkConfig->broadcast;
 	network_nameserver	= networkConfig->nameserver;
 	network_gateway		= networkConfig->gateway;
-	network_hostname	= networkConfig->hostname;
-	mac_addr		= networkConfig->mac_addr;
-	network_ssid		= networkConfig->ssid;
-	network_key		= networkConfig->key;
-	network_key_mask	= std::string(network_key.length(), '*');
+	updateBroadcast();
 }
 
 void CNetworkSetup::backupNetworkSettings()
@@ -193,15 +219,51 @@ void CNetworkSetup::backupNetworkSettings()
 	old_network_nameserver		= networkConfig->nameserver;
 	old_network_gateway		= networkConfig->gateway;
 	old_network_hostname		= networkConfig->hostname;
-	old_network_ssid		= networkConfig->ssid;
-	old_network_key			= networkConfig->key;
 	old_ifname 			= g_settings.ifname;
 	old_mac_addr			= mac_addr;
 }
 
+/* Reads the interface again after the wireless menu: another network may have
+   another address, and with iwd a setup of its own. What was entered here and
+   is not applied yet stays. */
+void CNetworkSetup::refreshNetworkSettings()
+{
+	/* the broadcast is no entry, it follows the address and the netmask */
+	const bool entered = networkConfig->canConfigure() &&
+		(networkConfig->modified_from_orig() ||
+		 network_automatic_start != networkConfig->automatic_start ||
+		 network_address != networkConfig->address ||
+		 network_netmask != networkConfig->netmask ||
+		 network_gateway != networkConfig->gateway ||
+		 network_nameserver != networkConfig->nameserver ||
+		 network_hostname != networkConfig->hostname);
+
+	networkConfig->readConfig(g_settings.ifname);
+	/* an interface that was only chosen is still to be applied */
+	if (old_ifname == g_settings.ifname)
+		backupNetworkSettings();
+	/* with DHCP the addresses are no entries either */
+	if (!entered)
+		readNetworkSettings();
+	else if (network_dhcp == NETWORK_DHCP_ON)
+		readNetworkAddresses();
+
+	configEnable.Activate(networkConfig->canConfigure());
+	changeNotify(LOCALE_NETWORKMENU_DHCP, NULL);
+}
+
+/* with Bluetooth, the 1 opens its menu and the help key tests the network */
+#ifdef ENABLE_BLUETOOTH
+#define NETWORKTEST_KEY		CRCInput::RC_help
+#define NETWORKTEST_ICON	NEUTRINO_ICON_BUTTON_HELP
+#else
+#define NETWORKTEST_KEY		CRCInput::RC_1
+#define NETWORKTEST_ICON	NEUTRINO_ICON_BUTTON_1
+#endif
+
 static const struct button_label CNetworkSetupFooterButtons[] =
 {
-	{ NEUTRINO_ICON_BUTTON_1,	LOCALE_NETWORKMENU_TEST },
+	{ NETWORKTEST_ICON,		LOCALE_NETWORKMENU_TEST },
 	{ NEUTRINO_ICON_BUTTON_INFO,	LOCALE_NETWORKMENU_SHOW }
 };
 #define CNetworkSetupFooterButtonCount (sizeof(CNetworkSetupFooterButtons)/sizeof(CNetworkSetupFooterButtons[0]))
@@ -224,12 +286,23 @@ void CNetworkSetup::setBroadcast(void)
 	if (inet_pton(AF_INET, network_address.c_str(), &na) != 1 || inet_pton(AF_INET, network_netmask.c_str(), &nm) != 1)
 	{
 		network_broadcast = networkConfig->broadcast;
+		updateBroadcast();
 		return;
 	}
 	struct in_addr in;
 	in.s_addr = na.s_addr | ~nm.s_addr;
 	char tmp[40];
 	network_broadcast = (inet_ntop(AF_INET, &in, tmp, sizeof(tmp))) ? std::string(tmp) : "0.0.0.0";
+	updateBroadcast();
+}
+
+/* the rows of the other addresses ask the entry behind them, this one has none
+ * and keeps an empty text it was made with */
+void CNetworkSetup::updateBroadcast()
+{
+	broadcast_of = network_address + "/" + network_netmask;
+	if (broadcast_item)
+		broadcast_item->setOption(network_broadcast);
 }
 
 int CNetworkSetup::showNetworkSetup()
@@ -311,8 +384,8 @@ int CNetworkSetup::showNetworkSetup()
 	const bool static_active = can_configure && networkConfig->inet_static;
 	CMenuForwarder *m1 = new CMenuForwarder(LOCALE_NETWORKMENU_IPADDRESS, static_active, network_address, &networkSettings_NetworkIP);
 	CMenuForwarder *m2 = new CMenuForwarder(LOCALE_NETWORKMENU_NETMASK, static_active, network_netmask, &networkSettings_NetMask);
-	setBroadcast();
 	CMenuForwarder *m3 = new CMenuForwarder(LOCALE_NETWORKMENU_BROADCAST, false,                      network_broadcast);
+	broadcast_item = m3;
 	CMenuForwarder *m4 = new CMenuForwarder(LOCALE_NETWORKMENU_GATEWAY, static_active, network_gateway, &networkSettings_Gateway);
 	CMenuForwarder *m5 = new CMenuForwarder(LOCALE_NETWORKMENU_NAMESERVER, static_active, network_nameserver, &networkSettings_NameServer);
 	CMenuForwarder *m8 = new CMenuForwarder(LOCALE_NETWORKMENU_HOSTNAME, can_configure, network_hostname, &networkSettings_Hostname);
@@ -326,7 +399,6 @@ int CNetworkSetup::showNetworkSetup()
 
 	dhcpDisable.Add(m1);
 	dhcpDisable.Add(m2);
-	dhcpDisable.Add(m3);
 	dhcpDisable.Add(m4);
 	dhcpDisable.Add(m5);
 
@@ -374,28 +446,12 @@ int CNetworkSetup::showNetworkSetup()
 		networkSettings->addItem(o1);	//set on start
 	networkSettings->addItem(GenericMenuSeparatorLine);
 	//------------------------------------------------
-	if (ifcount > 1) // if there is only one, its probably wired
 	{
-		//ssid
-		CKeyboardInput *networkSettings_ssid = new CKeyboardInput(LOCALE_NETWORKMENU_SSID, &network_ssid);
-		//key, shown masked in the menu
-		CKeyboardInput *networkSettings_key = new CKeyboardInput(LOCALE_NETWORKMENU_PASSWORD, &network_key, 63, this);
-		networkSettings_key->setMasked(true);
-		CMenuForwarder *m9 = new CMenuDForwarder(LOCALE_NETWORKMENU_SSID, networkConfig->wireless, network_ssid, networkSettings_ssid);
-		CMenuForwarder *m10 = new CMenuDForwarder(LOCALE_NETWORKMENU_PASSWORD, networkConfig->wireless, network_key_mask, networkSettings_key);
-		CMenuForwarder *m11 = new CMenuForwarder(LOCALE_NETWORKMENU_SSID_SCAN, networkConfig->wireless, NULL, this, "scanssid");
-
-		m9->setHint("", LOCALE_MENU_HINT_NET_SSID);
-		m10->setHint("", LOCALE_MENU_HINT_NET_PASS);
-		m11->setHint("", LOCALE_MENU_HINT_NET_SSID_SCAN);
-
-		wlanEnable.Add(m9);
-		wlanEnable.Add(m10);
-		wlanEnable.Add(m11);
-
-		networkSettings->addItem(m11);	//ssid scan
-		networkSettings->addItem(m9);	//ssid
-		networkSettings->addItem(m10);	//key
+		//wireless networks are the business of iwd or wpa_supplicant, reached through their own menu
+		wlan_item = new CMenuForwarder(LOCALE_NETWORKMENU_WLAN, false, NULL, this, "wlan");
+		wlan_item->setHint("", LOCALE_MENU_HINT_NET_WLAN);
+		networkSettings->addItem(wlan_item);
+		updateWlan();
 		networkSettings->addItem(GenericMenuSeparatorLine);
 	}
 	//------------------------------------------------
@@ -419,6 +475,9 @@ int CNetworkSetup::showNetworkSetup()
 	mf = new CMenuForwarder(LOCALE_FLASHUPDATE_PROXYSERVER_SEP, true, NULL, &proxy, NULL, CRCInput::RC_0);
 	mf->setHint("", LOCALE_MENU_HINT_NET_PROXY);
 	networkSettings->addItem(mf);
+#ifdef ENABLE_BLUETOOTH
+	addBluetoothItem(networkSettings);
+#endif
 
 #if 0
 	//services
@@ -432,7 +491,7 @@ int CNetworkSetup::showNetworkSetup()
 
 	int ret = 0;
 	networkSettings->setFooter(CNetworkSetupFooterButtons, CNetworkSetupFooterButtonCount);
-	networkSettings->addKey(CRCInput::RC_1, this, "networktest");
+	networkSettings->addKey(NETWORKTEST_KEY, this, "networktest");
 	networkSettings->addKey(CRCInput::RC_info, this, "networkshow");
 	while (true)
 	{
@@ -446,11 +505,33 @@ int CNetworkSetup::showNetworkSetup()
 	}
 
 	dhcpDisable.Clear();
-	wlanEnable.Clear();
 	configEnable.Clear();
+	wlan_item = NULL;
+	broadcast_item = NULL;
 	delete networkSettings;
 	return ret;
 }
+
+/* the wireless daemon answers only while it has an interface: applying the
+ * settings may start it, and a network may be connected in its own menu */
+void CNetworkSetup::updateWlan()
+{
+	if (!wlan_item)
+		return;
+
+	const bool have_wlan = CWlanSetup::available();
+	wlan_item->setOption(have_wlan ? CWlanSetup::connectedNetwork(g_settings.ifname) : "");
+	wlan_item->setActive(have_wlan);
+}
+
+#ifdef ENABLE_BLUETOOTH
+void CNetworkSetup::addBluetoothItem(CMenuWidget *menu)
+{
+	CMenuForwarder *mf = new CMenuForwarder(LOCALE_NETWORKMENU_BLUETOOTH, true, NULL, this, "bluetooth", CRCInput::RC_1);
+	mf->setHint("", LOCALE_MENU_HINT_NET_BLUETOOTH);
+	menu->addItem(mf);
+}
+#endif
 
 /*
 	The network of a desktop is set up by that desktop. What is left here
@@ -477,6 +558,11 @@ int CNetworkSetup::showManagedNetworkSetup()
 	mf = new CMenuForwarder(LOCALE_FLASHUPDATE_PROXYSERVER_SEP, true, NULL, &proxy, NULL, CRCInput::RC_0);
 	mf->setHint("", LOCALE_MENU_HINT_NET_PROXY);
 	networkSettings.addItem(mf);
+#ifdef ENABLE_BLUETOOTH
+	//Bluetooth is the desktop's as well, unless we are told otherwise
+	if (getenv("NEUTRINO_BLUETOOTH"))
+		addBluetoothItem(&networkSettings);
+#endif
 
 	networkSettings.addItem(new CMenuSeparator(CMenuSeparator::LINE | CMenuSeparator::STRING, LOCALE_NETWORKMENU_MANAGED_BY_SYSTEM));
 	mf = new CMenuForwarder(LOCALE_NETWORKMENU_SELECT_IF, false, g_settings.ifname);
@@ -487,7 +573,7 @@ int CNetworkSetup::showManagedNetworkSetup()
 	networkSettings.integratePlugins(PLUGIN_INTEGRATION_NETWORK);
 
 	networkSettings.setFooter(CNetworkSetupFooterButtons, CNetworkSetupFooterButtonCount);
-	networkSettings.addKey(CRCInput::RC_1, this, "networktest");
+	networkSettings.addKey(NETWORKTEST_KEY, this, "networktest");
 	networkSettings.addKey(CRCInput::RC_info, this, "networkshow");
 
 	return networkSettings.exec(NULL, "");
@@ -627,12 +713,6 @@ bool CNetworkSetup::checkStringSettings()
 			dprintf(DEBUG_NORMAL, "[CNetworkSetup]\t[%s - %d],  %d: %s -> %s\n", __func__, __LINE__, i, n_ssettings[i].old_network_setting.c_str(), n_ssettings[i].network_setting.c_str());
 			return true;
 		}
-	if (CNetworkConfig::getInstance()->wireless)
-	{
-		if ((old_network_ssid != network_ssid) || (old_network_key != network_key))
-			return true;
-	}
-
 	return false;
 }
 
@@ -659,11 +739,8 @@ void CNetworkSetup::prepareSettings()
 	networkConfig->gateway 		= network_gateway;
 	networkConfig->nameserver 	= network_nameserver;
 	networkConfig->hostname 	= network_hostname;
-	networkConfig->ssid 		= network_ssid;
-	networkConfig->key 		= network_key;
 
 	readNetworkSettings();
-	backupNetworkSettings();
 }
 
 typedef struct n_settings_t
@@ -715,10 +792,6 @@ bool CNetworkSetup::checkForIP()
 		invalid = LOCALE_NETWORKMENU_GATEWAY;
 	else if (!network_nameserver.empty() && !CNetworkConfig::validAddress(network_nameserver))
 		invalid = LOCALE_NETWORKMENU_NAMESERVER;
-	else if (wirelessChanged() && !CNetworkConfig::validSsid(network_ssid))
-		invalid = LOCALE_NETWORKMENU_SSID;
-	else if (wirelessChanged() && !CNetworkConfig::validKey(network_key))
-		invalid = LOCALE_NETWORKMENU_PASSWORD;
 	if (invalid != NONEXISTANT_LOCALE)
 	{
 		std::string msg = g_Locale->getText(LOCALE_NETWORKMENU_ERROR_INVALID_ENTRY);
@@ -730,40 +803,44 @@ bool CNetworkSetup::checkForIP()
 	return true;
 }
 
-// the backend writes the wireless setup only when it changed
-bool CNetworkSetup::wirelessChanged()
-{
-	return networkConfig->wireless && (network_ssid != old_network_ssid || network_key != old_network_key);
-}
-
 //saves settings without apply, reboot is required
 void CNetworkSetup::saveNetworkSettings()
 {
 	dprintf(DEBUG_NORMAL, "[CNetworkSetup]\t[%s - %d], saving current network settings...\n", __func__, __LINE__);
 
 	prepareSettings();
-	networkConfig->commitConfig();
+	settings_written = networkConfig->commitConfig(true);
+	if (settings_written)
+		backupNetworkSettings();
 }
 
-//saves settings and apply
-void CNetworkSetup::applyNetworkSettings()
+//saves settings and apply, returns false when the settings were refused and nothing was done
+bool CNetworkSetup::applyNetworkSettings()
 {
 	dprintf(DEBUG_NORMAL, "[CNetworkSetup]\t[%s - %d], apply network settings...\n", __func__, __LINE__);
 
 	if (!networkConfig->canConfigure())
-		return;
+		return false;
 
 	if (!checkForIP())
-		return;
+		return false;
 
 	CHintBox hintBox(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(LOCALE_NETWORKMENU_APPLY_SETTINGS));
 	hintBox.paint();
 
 	networkConfig->stopNetwork();
 	saveNetworkSettings();
+	/* said before the network comes up again, which takes a while with DHCP */
+	if (!settings_written)
+	{
+		hintBox.hide();
+		ShowMsg(LOCALE_MAINSETTINGS_NETWORK, LOCALE_NETWORKMENU_ERROR_NOT_WRITTEN, CMsgBox::mbrOk, CMsgBox::mbOk, NEUTRINO_ICON_ERROR, width);
+		hintBox.paint();
+	}
 	networkConfig->startNetwork();
 
 	hintBox.hide();
+	return true;
 }
 
 //open a message dialog with buttons,
@@ -805,12 +882,11 @@ void CNetworkSetup::restoreNetworkSettings()
 	network_dhcp			= old_network_dhcp;
 	network_address			= old_network_address;
 	network_netmask			= old_network_netmask;
-	setBroadcast();
+	network_broadcast		= old_network_broadcast;
+	updateBroadcast();
 	network_nameserver		= old_network_nameserver;
 	network_gateway			= old_network_gateway;
 	network_hostname		= old_network_hostname;
-	network_ssid			= old_network_ssid;
-	network_key			= old_network_key;
 
 	networkConfig->automatic_start 	= network_automatic_start;
 	networkConfig->inet_static 	= (network_dhcp ? false : true);
@@ -820,22 +896,20 @@ void CNetworkSetup::restoreNetworkSettings()
 	networkConfig->gateway 		= network_gateway;
 	networkConfig->nameserver 	= network_nameserver;
 	networkConfig->hostname 	= network_hostname;
-	networkConfig->ssid 		= network_ssid;
-	networkConfig->key 		= network_key;
 
 	networkConfig->commitConfig();
 	changeNotify(LOCALE_NETWORKMENU_SELECT_IF, NULL);
+	/* nothing is left to restore, also when an address is another one by now */
+	backupNetworkSettings();
 }
 
 bool CNetworkSetup::changeNotify(const neutrino_locale_t locale, void * /*Data*/)
 {
-	if (locale == LOCALE_NETWORKMENU_IPADDRESS)
+	if (locale == LOCALE_NETWORKMENU_IPADDRESS || locale == LOCALE_NETWORKMENU_NETMASK)
 	{
-		setBroadcast();
-	}
-	else if (locale == LOCALE_NETWORKMENU_NETMASK)
-	{
-		setBroadcast();
+		/* the editor reports an OK without a change as well */
+		if (broadcast_of != network_address + "/" + network_netmask)
+			setBroadcast();
 	}
 	else if (locale == LOCALE_NETWORKMENU_SELECT_IF)
 	{
@@ -845,17 +919,22 @@ bool CNetworkSetup::changeNotify(const neutrino_locale_t locale, void * /*Data*/
 
 		configEnable.Activate(CNetworkConfig::getInstance()->canConfigure());
 		changeNotify(LOCALE_NETWORKMENU_DHCP, &CNetworkConfig::getInstance()->inet_static);
-
-		wlanEnable.Activate(CNetworkConfig::getInstance()->wireless);
+		updateWlan();
 	}
 	else if (locale == LOCALE_NETWORKMENU_DHCP)
 	{
-		CNetworkConfig::getInstance()->inet_static = (network_dhcp == NETWORK_DHCP_OFF);
+		const bool inet_static = (network_dhcp == NETWORK_DHCP_OFF);
+		/* A DHCP server may give out any broadcast address, a static setup
+		 * starts with the usual one */
+		if (inet_static && !networkConfig->inet_static)
+			setBroadcast();
+		else if (!inet_static && networkConfig->inet_static)
+		{
+			network_broadcast = networkConfig->broadcast;
+			updateBroadcast();
+		}
+		CNetworkConfig::getInstance()->inet_static = inet_static;
 		dhcpDisable.Activate(CNetworkConfig::getInstance()->inet_static && CNetworkConfig::getInstance()->canConfigure());
-	}
-	else if (locale == LOCALE_NETWORKMENU_PASSWORD)
-	{
-		network_key_mask = std::string(network_key.length(), '*');
 	}
 	return false;
 }
@@ -1043,52 +1122,3 @@ void CNetworkSetup::testNetworkSettings()
 	ShowMsg(LOCALE_NETWORKMENU_TEST, text, CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_NETWORK, MSGBOX_MIN_WIDTH, NO_TIMEOUT, false, CMsgBox::AUTO_WIDTH | CMsgBox::AUTO_HIGH);
 }
 
-int CNetworkSetup::showWlanList()
-{
-	int   res = menu_return::RETURN_REPAINT;
-
-	CHintBox hintBox(LOCALE_MESSAGEBOX_INFO, g_Locale->getText(LOCALE_NETWORKMENU_SSID_SCAN_WAIT));
-	hintBox.paint();
-
-	std::vector<wlan_network> networks;
-	bool found = get_wlan_list(g_settings.ifname, networks);
-	hintBox.hide();
-	if (!found)
-	{
-		ShowMsg(LOCALE_MESSAGEBOX_ERROR, g_Locale->getText(LOCALE_NETWORKMENU_SSID_SCAN_ERROR), CMsgBox::mbrBack, CMsgBox::mbBack); // UTF-8
-		return res;
-	}
-
-	CMenuWidget wlist(LOCALE_MAINSETTINGS_NETWORK, NEUTRINO_ICON_NETWORK, width);
-	wlist.addIntroItems(LOCALE_NETWORKMENU_SSID_SCAN); //intros
-
-	char cnt[12];
-	int select = -1;
-	CMenuSelectorTarget *selector = new CMenuSelectorTarget(&select);
-
-	std::string option[networks.size()];
-	for (unsigned i = 0; i < networks.size(); ++i)
-	{
-		sprintf(cnt, "%d", i);
-
-		option[i] = networks[i].qual;
-		option[i] += ", ";
-		option[i] += networks[i].channel;
-
-		const char *icon = NULL;
-		if (networks[i].encrypted)
-			icon = NEUTRINO_ICON_MARKER_LOCK;
-		CMenuForwarder *net = new CMenuForwarder(networks[i].ssid.c_str(), true, option[i], selector, cnt, CRCInput::RC_nokey, NULL, icon);
-		net->setItemButton(NEUTRINO_ICON_BUTTON_OKAY, true);
-		wlist.addItem(net, networks[i].ssid == network_ssid);
-	}
-	res = wlist.exec(NULL, "");
-	delete selector;
-
-	dprintf(DEBUG_NORMAL, "[CNetworkSetup]\t[%s - %d], selected: %d\n", __func__, __LINE__, select);
-	if (select >= 0)
-	{
-		network_ssid = networks[select].ssid;
-	}
-	return res;
-}

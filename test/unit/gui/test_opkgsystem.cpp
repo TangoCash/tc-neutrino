@@ -115,26 +115,42 @@ Package &at(Packages &box, const std::string &name)
 	return *it;
 }
 
+/* The small image as its files show it: the package groups have none.
+   tuxbox-image-content depends on what the image lists for installation and
+   has one file. */
+Packages groupedImage()
+{
+	Packages box = image();
+	at(box, "image-neutrino").no_files = true;
+	at(box, "image-tools").no_files = true;
+	at(box, "plugins").no_files = true;
+	add(box, "tuxbox-image-content", kByName, "image-neutrino, image-tools, viewer, game");
+	return box;
+}
+
 Names sorted(Names names)
 {
 	std::sort(names.begin(), names.end());
 	return names;
 }
 
-/* A directory with interfaces as /sys/class/net has them. */
-struct NetDir
+struct TempDir
 {
 	std::string path;
 
-	NetDir()
+	TempDir()
 	{
 		char tmpl[] = "/tmp/opkgsystem_XXXXXX";
 		REQUIRE(mkdtemp(tmpl) != NULL);
 		path = tmpl;
 	}
 
-	~NetDir() { (void) ::system(("rm -rf " + path).c_str()); }
+	~TempDir() { (void) ::system(("rm -rf " + path).c_str()); }
+};
 
+/* A directory with interfaces as /sys/class/net has them. */
+struct NetDir : TempDir
+{
 	/* a device with a driver, for which the kernel need not name a module */
 	void addDevice(const std::string &name, const std::string &module)
 	{
@@ -261,6 +277,31 @@ TEST_CASE("the last driver can go again, with the lists of modules that came wit
 	}
 }
 
+TEST_CASE("what loads the drivers and what an https feed is checked with are needed", "[gui][opkgsystem]")
+{
+	/* only the group of the image's contents names the first, only plugins and recommendations the second */
+	Packages box = image();
+	add(box, "tuxbox-dvb-force-load", kAuto, "kmod");
+	add(box, "kmod", kAuto);
+	add(box, "libcurl4", kAuto, "libc6", "ca-certificates");
+	add(box, "ca-certificates", kAuto, "openssl-bin");
+	add(box, "openssl-bin", kAuto);
+	add(box, "image-content", kByName, "image-neutrino, image-tools, tuxbox-dvb-force-load");
+	add(box, "logo-script", kByName, "ca-certificates, curl");
+	add(box, "curl", kAuto, "libcurl4");
+	const System system(box);
+	for (const char *name : { "tuxbox-dvb-force-load", "kmod", "ca-certificates", "openssl-bin" })
+	{
+		INFO(name);
+		CHECK(system.needs(name));
+	}
+	CHECK_FALSE(system.needs("curl"));
+	CHECK_FALSE(system.needs("logo-script"));
+	/* what would take them along is not to be removed either */
+	CHECK(sorted(system.takenAlong(Names(1, "image-content"))) == Names({ "kmod", "tuxbox-dvb-force-load" }));
+	CHECK(sorted(system.takenAlong(Names(1, "logo-script"))) == Names({ "ca-certificates", "openssl-bin" }));
+}
+
 TEST_CASE("a package is needed by what it provides and by its essential mark", "[gui][opkgsystem]")
 {
 	Packages box;
@@ -314,6 +355,57 @@ TEST_CASE("the removed packages themselves are not named", "[gui][opkgsystem]")
 	CHECK(sorted(system.takenAlong({ "image-neutrino", "neutrino" })) == Names({ "luajit" }));
 	CHECK(system.takenAlong(Names()).empty());
 	CHECK(system.takenAlong(Names(1, "nowhere")).empty());
+}
+
+TEST_CASE("what the box would lack is named, the removed packages among it", "[gui][opkgsystem]")
+{
+	const System system(image());
+	CHECK(system.neededLost(Names(1, "image-neutrino")) == Names({ "luajit", "neutrino" }));
+	CHECK(system.neededLost({ "neutrino", "image-neutrino" }) == Names({ "luajit", "neutrino" }));
+	CHECK(system.neededLost(Names(1, "opkg")) == Names({ "libarchive", "opkg" }));
+	/* a driver takes nothing along */
+	CHECK(system.neededLost({ "game", "kernel-module-video" }) == Names(1, "kernel-module-video"));
+	CHECK(system.neededLost({ "opkg", "kernel-module-video" }) == Names({ "kernel-module-video", "libarchive", "opkg" }));
+	CHECK(system.neededLost({ "game", "viewer" }).empty());
+	CHECK(system.neededLost(Names()).empty());
+	CHECK(system.neededLost(Names(1, "nowhere")).empty());
+}
+
+TEST_CASE("everything that goes along is named, needed by the box or not", "[gui][opkgsystem]")
+{
+	const System system(image());
+	CHECK(system.unneededAfter(Names(1, "image-tools")) == Names({ "editor", "viewer" }));
+	/* the library of the screenshot program stays for the game */
+	CHECK(system.unneededAfter(Names(1, "image-neutrino"))
+		== Names({ "grab", "logos", "luajit", "neutrino", "plugin-a", "plugin-b", "plugins" }));
+	CHECK(system.unneededAfter({ "image-neutrino", "game" })
+		== Names({ "grab", "libpng", "logos", "luajit", "neutrino", "plugin-a", "plugin-b", "plugins" }));
+	/* what others name stays, and the removed ones themselves are not among them */
+	CHECK(system.unneededAfter(Names(1, "game")).empty());
+	CHECK(system.unneededAfter({ "image-tools", "editor" }) == Names(1, "viewer"));
+	CHECK(system.unneededAfter(Names()).empty());
+	CHECK(system.unneededAfter(Names(1, "nowhere")).empty());
+}
+
+TEST_CASE("what nothing names already goes along when the clean-up can run", "[gui][opkgsystem]")
+{
+	Packages box = image();
+	add(box, "left-over", kAuto, "left-library");
+	add(box, "left-library", kAuto);
+	add(box, "left-by-name", kByName);
+	CHECK(System(box).unneededAfter(Names(1, "game")) == Names({ "left-library", "left-over" }));
+
+	/* it can not run while it would take Neutrino, which its group left behind */
+	at(box, "plugins").auto_installed = false;
+	at(box, "plugins").depends.clear();
+	at(box, "plugin-a").depends.clear();
+	at(box, "plugin-b").depends.clear();
+	at(box, "image-neutrino").depends = "plugins";
+	const System system(box);
+	REQUIRE(system.hasUnneeded());
+	CHECK(system.unneededAfter(Names(1, "game")).empty());
+	CHECK(system.unneededAfter(Names(1, "left-by-name")).empty());
+	CHECK(system.unneededAfter(Names(1, "left-over")) == Names(1, "left-library"));
 }
 
 TEST_CASE("a needed package that nothing names any more is told apart", "[gui][opkgsystem]")
@@ -387,6 +479,59 @@ TEST_CASE("a package that is half installed holds nothing", "[gui][opkgsystem]")
 	at(box, "plugin-b").depends.clear();
 	CHECK(sorted(System(box).takenAlong(Names(1, "image-neutrino"))) == Names({ "luajit", "neutrino" }));
 	CHECK(System(box).takenAlong(Names(1, "game")).empty());
+}
+
+TEST_CASE("a package group needs nothing itself, the packages that need the group do", "[gui][opkgsystem]")
+{
+	Packages box = groupedImage();
+	Names needing = { "image-tools", "tuxbox-image-content" }; // what needs the viewer
+	CHECK(System(box).takeOutGroups(needing) == Names({ "image-tools", "tuxbox-image-content" }));
+	CHECK(needing.empty());
+
+	/* a package that is no group stays, and so does one that is not on the box */
+	needing = { "plugin-a", "plugins", "nowhere", "plugin-b" };
+	CHECK(System(box).takeOutGroups(needing) == Names(1, "plugins"));
+	CHECK(needing == Names({ "plugin-a", "nowhere", "plugin-b" }));
+
+	/* what needs a group needs what the group names, by what the group provides and several groups away as well */
+	at(box, "image-tools").provides = "tools";
+	at(box, "image-neutrino").depends += ", tools (>= 1.0)";
+	add(box, "desk", kByName, "image-neutrino | other-image");
+	add(box, "chair", kByName, "image-tools (>= 1.0), desk");
+	add(box, "cushion", kByName, "chair"); // needs no group
+	needing = { "tuxbox-image-content", "image-tools" };
+	CHECK(System(box).takeOutGroups(needing) == Names({ "tuxbox-image-content", "image-tools" }));
+	CHECK(sorted(needing) == Names({ "chair", "desk" }));
+	needing = { "chair", "image-tools" };
+	CHECK(System(box).takeOutGroups(needing) == Names(1, "image-tools"));
+	CHECK(needing == Names({ "chair", "desk" }));
+}
+
+TEST_CASE("what only recommends a package group or is half installed does not need it", "[gui][opkgsystem]")
+{
+	Packages box = groupedImage();
+	add(box, "desk", kByName, "", "image-tools");
+	add(box, "chair", kByName, "image-tools");
+	Names needing = { "image-tools" };
+	CHECK(System(box).takeOutGroups(needing) == Names(1, "image-tools"));
+	CHECK(needing == Names(1, "chair"));
+	at(box, "chair").half_installed = true;
+	needing = { "image-tools" };
+	CHECK(System(box).takeOutGroups(needing) == Names(1, "image-tools"));
+	CHECK(needing.empty());
+}
+
+TEST_CASE("package groups that need each other come to an end", "[gui][opkgsystem]")
+{
+	Packages box = groupedImage();
+	at(box, "image-tools").depends += ", tuxbox-image-content, image-tools";
+	add(box, "desk", kByName, "tuxbox-image-content");
+	Names needing = { "image-tools" };
+	CHECK(System(box).takeOutGroups(needing) == Names(1, "image-tools"));
+	CHECK(needing == Names(1, "desk"));
+	needing.clear();
+	CHECK(System(box).takeOutGroups(needing).empty());
+	CHECK(needing.empty());
 }
 
 TEST_CASE("packages that need each other come to an end", "[gui][opkgsystem]")
@@ -474,6 +619,38 @@ TEST_CASE("opkg's status file tells what each package needs and why it is there"
 
 	REQUIRE(opkgsystem::readStatus("Package: a\nStatus: install user half-installed\n", box));
 	CHECK(box[0].half_installed);
+}
+
+TEST_CASE("a package without files is told by its list of them and by its size", "[gui][opkgsystem]")
+{
+	Packages box;
+	REQUIRE(opkgsystem::readStatus(
+		"Package: group\nStatus: install ok installed\n\n"
+		"Package: group-with-size\nStatus: install ok installed\nInstalled-Size: 0\n\n"
+		"Package: licence\nStatus: install ok installed\n\n"
+		"Package: tool\nStatus: install ok installed\nInstalled-Size: 4711\n\n"
+		"Package: list-lost\nStatus: install ok installed\nInstalled-Size: 10\n\n"
+		"Package: no-list\nStatus: install ok installed\n", box));
+	const TempDir dir;
+	for (const char *name : { "group", "group-with-size", "list-lost", "group-of-another-box" })
+		std::ofstream((dir.path + "/" + name + ".list").c_str());
+	std::ofstream((dir.path + "/licence.list").c_str()) << "/usr/share/licenses/licence/\t040755\n";
+	std::ofstream((dir.path + "/tool.list").c_str()) << "/usr/bin/tool\t0100755\n";
+
+	opkgsystem::readFileLists(dir.path, box);
+	CHECK(at(box, "group").no_files);
+	CHECK(at(box, "group-with-size").no_files);
+	/* directories and links take up no space, and a list can be empty or gone after a crash */
+	for (const char *name : { "licence", "tool", "list-lost", "no-list" })
+	{
+		INFO(name);
+		CHECK_FALSE(at(box, name).no_files);
+	}
+
+	Packages nowhere = box;
+	at(nowhere, "group").no_files = false;
+	opkgsystem::readFileLists(dir.path + "/nowhere", nowhere);
+	CHECK_FALSE(at(nowhere, "group").no_files);
 }
 
 TEST_CASE("a status file that is not complete is told apart", "[gui][opkgsystem]")

@@ -95,6 +95,7 @@ typedef struct
 {
 	int	access_mode;	/* access mode; FILE or HTTP */
 	int	proto_version;	/* 0= 1.0; 1 = 1.1; 2 = shoutcast */
+	bool	tls;		/* the connection is encrypted */
 	char	url[2127];		/* universal resource locator */
 	char	host[2048];
 	int	port;
@@ -159,14 +160,9 @@ typedef struct
 
 	pthread_t fill_thread;
 	pthread_attr_t attr;
-	pthread_mutex_t cache_lock;
-	pthread_mutexattr_t cache_lock_attr;
-
-	pthread_mutex_t readable;
-	pthread_mutexattr_t readable_attr;
-
-	pthread_mutex_t writeable;
-	pthread_mutexattr_t writeable_attr;
+	pthread_mutex_t cache_lock;	/* for what is in the cache and the flag */
+	pthread_cond_t readable;	/* something has come in, or it is closed */
+	pthread_cond_t writeable;	/* there is room again, or it is closed */
 
 	void (*filter)(STREAM_FILTER*);	/* stream filter function */
 

@@ -90,9 +90,6 @@ class CInfoViewer : public CInfoViewerBase
 	int            analogclock_offset;
 	fb_pixel_t*    analogclock_buf;
 
-	CSectionsdClient::CurrentNextInfo oldinfo;
-        t_channel_id   current_epg_id;
-
 	COSDFader	fader;
 
 	int time_width;
@@ -149,7 +146,6 @@ class CInfoViewer : public CInfoViewerBase
 	void show_current_next(bool new_chan, int  epgpos);
 	void reset_allScala();
 	void check_channellogo_ca_SettingsChange();
-	void sendNoEpg(const t_channel_id channel_id);
 	/* a web channel's stream info on the two event lines; again: over a
 	   bar that was painted anew */
 	bool showLivestreamInfo(bool again = false);
@@ -176,7 +172,6 @@ class CInfoViewer : public CInfoViewerBase
 	void lookAheadEPG(const int ChanNum, const std::string & Channel, const t_channel_id new_channel_id = 0, const bool calledFromNumZap = false); //alpha: fix for nvod subchannel update
 	void	killTitle() override;
 	void	updateMovieProgress(int percent) override;
-	void	getEPG(const t_channel_id for_channel_id, CSectionsdClient::CurrentNextInfo &info) override;
 
 	void	showSubchan() override;
 	//void	Set_CA_Status(int Status);

@@ -735,17 +735,40 @@ int askParentalPin(const neutrino_locale_t hint);
 
 class CZapProtection : public CPINProtection
 {
+	private:
+		typedef std::pair<neutrino_msg_t, neutrino_msg_data_t> held_msg_t;
+		///how many of these prompts are open, one over the other
+		static int prompts_open;
+		static t_channel_id asked_channel;
+		static std::vector<held_msg_t> held_msgs;
+
 	protected:
 		virtual CMenuTarget* getParent() { return( NULL);};
 	public:
 		int	fsk;
+		///whether the PIN was given; check() is true as well when none is needed any more
+		bool	entered;
+		///false for a channel beside the live one, whose lock status says nothing about it
+		bool	live;
 
-		CZapProtection(std::string &validpin, int	FSK ) : CPINProtection(validpin)
+		CZapProtection(std::string &validpin, int	FSK, bool Live = true ) : CPINProtection(validpin)
 		{
 			fsk = FSK;
+			entered = false;
+			live = Live;
 			title = LOCALE_PARENTALLOCK_HEAD;
 		};
 		bool check();
+		///the live channel a prompt is open for, 0 while none is
+		static t_channel_id askedChannel() { return asked_channel; }
+		/**
+		 * For a message that cannot be acted on under an open prompt: keeps
+		 * it with its data and sends it again once the prompt has closed.
+		 * false, and nothing kept, while none is open.
+		 */
+		static bool holdBack(neutrino_msg_t msg, neutrino_msg_data_t data);
+		///Forgets a kept message that a later one has overtaken. Only for one without allocated data.
+		static void dropHeld(neutrino_msg_t msg);
 };
 
 class CLockedMenuForwarder : public CMenuForwarder, public CPINProtection

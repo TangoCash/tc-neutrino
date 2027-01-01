@@ -180,6 +180,29 @@ static std::string withCount(const std::string &name, size_t count)
 	return name + " (" + to_string(count) + ")";
 }
 
+/* The names of a list with commas between them. */
+static std::string joinNames(const std::vector<std::string> &list)
+{
+	std::string names;
+	for (size_t i = 0; i < list.size(); i++)
+		names += (i ? ", " : "") + list[i];
+	return names;
+}
+
+/* Puts values into a text of the language file, each into the next place
+   marked with %s. */
+static std::string fillIn(const neutrino_locale_t text, const std::vector<std::string> &values)
+{
+	std::string ret = g_Locale->getText(text);
+	size_t pos = 0;
+	for (size_t i = 0; i < values.size() && (pos = ret.find("%s", pos)) != std::string::npos; i++)
+	{
+		ret.replace(pos, 2, values[i]);
+		pos += values[i].size();
+	}
+	return ret;
+}
+
 COPKGManager::COPKGManager(int wizard_mode)
 {
 	init(wizard_mode);
@@ -342,14 +365,15 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 		else
 		{
 			std::string section = pkg_map[pkg_name].section;
-			/* Plugins and optional packages can be removed; in expert mode
-			   any other package as well that the box can do without. */
+			/* Plugins and optional packages can be removed; in expert mode,
+			   as long as opkg's records can be read, every package that
+			   takes away nothing the box needs. */
 			bool removable = section == "neutrino-plugin" || section == "optional";
-			if (!removable && expert_mode)
+			if (expert_mode)
 			{
 				const unique_ptr<opkgsystem::System> system = readSystem();
-				removable = system && !system->needs(pkg_name)
-					&& system->takenAlong(vector<string>(1, pkg_name)).empty();
+				if (system)
+					removable = system->neededLost(vector<string>(1, pkg_name)).empty();
 			}
 			/* Only a package opkg can fetch again can be installed again:
 			   one that is in no feed any more, or the image itself, has
@@ -429,12 +453,16 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 				loadBox->hide();
 
 				bool confirmed = false;
-				while (removal.blocking.empty() && askRemoval(pkg_name, removal))
+				while (!removal.refused() && askRemoval(pkg_name, removal))
 				{
-					// opkg itself refuses when a package that needs this one came in meanwhile
-					if (removal.plugins.empty() && removal.recommending.empty())
+					/* opkg itself refuses when a package that needs this one
+					   came in meanwhile, but not what the box needs by now. */
+					if (!removal.forced())
 					{
-						confirmed = true;
+						const unique_ptr<opkgsystem::System> system = readSystem();
+						if (system)
+							removal.needed = system->neededLost(vector<string>(1, pkg_name));
+						confirmed = !removal.refused();
 						break;
 					}
 
@@ -442,33 +470,28 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 					loadBox->paint();
 					opkgcompanions::Removal now = getRemoval(pkg_name);
 					loadBox->hide();
-					confirmed = now.plugins == removal.plugins;
+					confirmed = now.sameQuestion(removal);
 					removal = now;
-					if (confirmed || !removal.blocking.empty())
+					if (confirmed || removal.refused())
 						break;
-					// other plugins need it now: ask again with them
+					// the question would name other packages now: ask again with them
 				}
 
-				if (!removal.blocking.empty())
+				if (removal.refused())
 				{
-					// opkg would refuse, so name the packages that need this one
-					std::string required;
-					for (size_t i = 0; i < removal.blocking.size(); i++)
-						required += (i ? ", " : "") + removal.blocking[i];
-					std::string info = g_Locale->getText(LOCALE_OPKG_MESSAGEBOX_REMOVE_REQUIRED);
-					std::vector<char> loc(info.size() + pkg_name.size() + required.size() + 1);
-					snprintf(loc.data(), loc.size(), info.c_str(), pkg_name.c_str(), required.c_str());
-
-					ShowMsg(LOCALE_OPKG_TITLE, loc.data(), CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_INFO);
+					// name the packages that need this one, as opkg would refuse, else those the box would lack
+					const bool required = !removal.blocking.empty();
+					ShowMsg(LOCALE_OPKG_TITLE,
+						fillIn(required ? LOCALE_OPKG_MESSAGEBOX_REMOVE_REQUIRED : LOCALE_OPKG_MESSAGEBOX_REMOVE_NEEDED,
+							{ pkg_name, joinNames(required ? removal.blocking : removal.needed) }),
+						CMsgBox::mbrBack, CMsgBox::mbBack, NEUTRINO_ICON_INFO);
 				}
 				else if (confirmed)
 				{
 					if (parent)
 						parent->hide();
 
-					/* opkg takes a recommendation for a dependency and removes the package only when told to
-					   ignore it; so it does with the plugins that need the package and go in the same command */
-					std::string opts = removal.plugins.empty() && removal.recommending.empty() ? "" : "--force-depends ";
+					std::string opts = removal.forced() ? "--force-depends " : "";
 					for (size_t i = removal.plugins.size(); i > 0; i--)
 						opts += shellWord(removal.plugins[i - 1]) + " ";
 					/* --autoremove takes along what the package alone needed,
@@ -479,12 +502,14 @@ int COPKGManager::exec(CMenuTarget* parent, const string &actionKey)
 					   as a recommendation or an alternative. It stays out when
 					   it would take a package the box needs, whatever is
 					   removed here. Nothing is taken along when opkg's records
-					   do not tell what that would be, or when they do now name
-					   a package the box needs. */
+					   do not tell what that would be, or when it is no longer
+					   what the question named or a package the box needs is
+					   among it. */
 					vector<string> removed = removal.plugins;
 					removed.push_back(pkg_name);
 					const unique_ptr<opkgsystem::System> system = readSystem();
-					const bool along = system && system->takenAlong(removed).empty();
+					const bool along = system && system->takenAlong(removed).empty()
+						&& system->unneededAfter(removed) == removal.along;
 					std::string cmd = (along ? pm_cmd[CMD_REMOVE] : OPKG OPKG_CONFIG_OPTIONS " remove ") + opts + shellWord(pkg_name);
 					if (along && access(OPKG_AUTOREMOVE, X_OK) == 0 && !system->hasUnneeded())
 						cmd += "; " OPKG_AUTOREMOVE;
@@ -1762,13 +1787,17 @@ static int readCommand(const string &cmd, string &output)
 static unique_ptr<opkgsystem::System> readSystem()
 {
 	const char *status_file = getenv("OPKG_STATUS_FILE");
-	ifstream file(status_file && *status_file ? status_file : OPKG_STATUS_FILE);
+	const string path = status_file && *status_file ? status_file : OPKG_STATUS_FILE;
+	ifstream file(path.c_str());
 	ostringstream text;
 	text << file.rdbuf();
 	vector<opkgsystem::Package> installed;
 	unique_ptr<opkgsystem::System> system;
 	if (file.good() && opkgsystem::readStatus(text.str(), installed))
+	{
+		opkgsystem::readFileLists(path.substr(0, path.rfind('/') + 1) + "info", installed);
 		system.reset(new opkgsystem::System(installed, opkgsystem::readWireless()));
+	}
 	return system;
 }
 
@@ -1903,50 +1932,59 @@ opkgcompanions::Dependents COPKGManager::getRemovalDependents(const string &pkg_
 
 opkgcompanions::Removal COPKGManager::getRemoval(const string &pkg_name)
 {
+	const unique_ptr<opkgsystem::System> system = readSystem();
 	opkgcompanions::Removal removal = opkgcompanions::removal(pkg_name,
-		[this](const string &name) { return getRemovalDependents(name); },
+		[this, &system](const string &name)
+		{
+			opkgcompanions::Dependents dependents = getRemovalDependents(name);
+			// an image names nearly all its packages in package groups, so these keep none
+			if (system)
+				dependents.groups = system->takeOutGroups(dependents.required);
+			return dependents;
+		},
 		[this](const string &name)
 		{
 			map<string, struct pkg>::const_iterator p = pkg_map.find(name);
 			return p != pkg_map.end() && p->second.section == opkgcompanions::kPluginSection;
 		});
 
-	if (removal.blocking.empty())
+	if (removal.blocking.empty() && system)
 	{
 		vector<string> removed = removal.plugins;
 		removed.push_back(pkg_name);
-		const unique_ptr<opkgsystem::System> system = readSystem();
-		if (system)
-			removal.blocking = system->takenAlong(removed);
+		removal.needed = system->neededLost(removed);
+		removal.along = system->unneededAfter(removed);
 	}
 	return removal;
 }
 
 bool COPKGManager::askRemoval(const string &pkg_name, const opkgcompanions::Removal &removal)
 {
-	string plugins, recommending;
-	for (size_t i = 0; i < removal.plugins.size(); i++)
-		plugins += (i ? ", " : "") + removal.plugins[i];
-	for (size_t i = 0; i < removal.recommending.size(); i++)
-		recommending += (i ? ", " : "") + removal.recommending[i];
+	const string plugins = joinNames(removal.plugins);
+	const string recommending = joinNames(removal.recommending);
 
 	// the question names the plugins that go along and the packages that only recommend what goes
-	string info;
-	vector<char> text;
+	string text;
 	if (plugins.empty())
-	{
-		info = g_Locale->getText(recommending.empty() ? LOCALE_OPKG_MESSAGEBOX_REMOVE : LOCALE_OPKG_MESSAGEBOX_REMOVE_RECOMMENDED);
-		text.resize(info.size() + pkg_name.size() + recommending.size() + 1);
-		snprintf(text.data(), text.size(), info.c_str(), pkg_name.c_str(), recommending.c_str());
-	}
+		text = fillIn(recommending.empty() ? LOCALE_OPKG_MESSAGEBOX_REMOVE : LOCALE_OPKG_MESSAGEBOX_REMOVE_RECOMMENDED,
+			{ pkg_name, recommending });
 	else
-	{
-		info = g_Locale->getText(recommending.empty() ? LOCALE_OPKG_MESSAGEBOX_REMOVE_PLUGINS : LOCALE_OPKG_MESSAGEBOX_REMOVE_PLUGINS_RECOMMENDED);
-		text.resize(info.size() + pkg_name.size() + plugins.size() + recommending.size() + 1);
-		snprintf(text.data(), text.size(), info.c_str(), pkg_name.c_str(), plugins.c_str(), recommending.c_str());
-	}
+		text = fillIn(recommending.empty() ? LOCALE_OPKG_MESSAGEBOX_REMOVE_PLUGINS : LOCALE_OPKG_MESSAGEBOX_REMOVE_PLUGINS_RECOMMENDED,
+			{ pkg_name, plugins, recommending });
 
-	return ShowMsg(LOCALE_OPKG_TITLE, text.data(), CMsgBox::mbrCancel, CMsgBox::mbYes | CMsgBox::mbCancel) != CMsgBox::mbrCancel;
+	// an update of a package group that stays installs what the group names
+	vector<string> groups;
+	for (size_t i = 0; i < removal.groups.size(); i++)
+		if (!hasName(removal.along, removal.groups[i]))
+			groups.push_back(removal.groups[i]);
+	if (!groups.empty())
+		text += "\n\n" + fillIn(LOCALE_OPKG_MESSAGEBOX_REMOVE_GROUPS, { joinNames(groups) });
+
+	// a package group can leave dozens of packages behind, so their names come last
+	if (!removal.along.empty())
+		text += "\n\n" + fillIn(LOCALE_OPKG_MESSAGEBOX_REMOVE_ALONG, { to_string(removal.along.size()), joinNames(removal.along) });
+
+	return ShowMsg(LOCALE_OPKG_TITLE, text, CMsgBox::mbrCancel, CMsgBox::mbYes | CMsgBox::mbCancel) != CMsgBox::mbrCancel;
 }
 
 // The window calls this when a command with ACKNOWLEDGE_EVENT alone ends with an error. Its caller says what

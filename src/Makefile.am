@@ -13,6 +13,7 @@ AM_CPPFLAGS = \
 	-I$(top_srcdir)/lib/libeventserver \
 	-I$(top_srcdir)/src/include \
 	@AVFORMAT_CFLAGS@ \
+	@CURL_CFLAGS@ \
 	@FREETYPE_CFLAGS@ \
 	@HWLIB_CFLAGS@ \
 	@LUA_CFLAGS@ \
@@ -160,7 +161,6 @@ neutrino_LDADD = \
 	$(top_builddir)/lib/libmd5sum/libmd5sum.a \
 	$(top_builddir)/lib/libtuxtxt/libtuxtxt.a \
 	$(top_builddir)/lib/libdvbsub/libdvbsub.a \
-	$(top_builddir)/lib/libiw/libiw.a \
 	$(top_builddir)/src/gui/widget/yaft/libneutrino_gui_terminal.a \
 	@CURL_LIBS@ \
 	@FREETYPE_LIBS@ \
@@ -215,6 +215,10 @@ endif
 
 if ENABLE_PYTHON
 neutrino_LDADD += @PYTHON_LIBS@
+endif
+
+if USE_DBUS
+neutrino_LDADD += @DBUS_LIBS@
 endif
 
 if ENABLE_UPNP

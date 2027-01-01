@@ -30,13 +30,27 @@
 #    the block around each SDT_ReloadChannels call in it opens with an if,
 #    not with its else, whose condition names list_views_open, it calls no
 #    channelsInit, and the first statement of CChannelList::show, numericZap,
-#    virtual_zap_mode, zapTo and zapToChannel, of CBouquetList::show and of
-#    EpgPlus::exec is a CNeutrinoApp::ListViewOpen.
+#    virtual_zap_mode, zapTo, zapToChannel and checkLockStatus, of
+#    CBouquetList::show and of EpgPlus::exec is a CNeutrinoApp::ListViewOpen.
 # 4. A list change ends numericZap and virtual_zap_mode: each has a branch on
 #    EVT_SERVICESCHANGED and EVT_BOUQUETSCHANGED ahead of its handleMsg whose
 #    block calls postMsg and breaks. CHintBox::exec has such a branch ahead
 #    of its handleMsg whose condition names list_views_open and whose block
-#    calls postMsg and names cancel_all.
+#    calls postMsg and names cancel_all. One that comes in under any other
+#    window over a view waits for the view: in the branches of both messages
+#    in CNeutrinoApp::handleMsg an if that names keepListChange stands ahead
+#    of channelsInit. The branch of LOCK_RC asks list_views_open and returns
+#    cancel_all ahead of the lock, whose loop would keep the change until the
+#    remote is unlocked.
+#    The loops of CChannelList::show, numericZap,
+#    virtual_zap_mode, CBouquetList::show and EpgPlus::exec name
+#    listViewsEnd ahead of their first getMsg. The EPG views that open
+#    over a list close with it: the while of the loop in CEventList::exec and
+#    in CEpgData::show names listViewsEnd, and behind the loop an if that
+#    names it sets RETURN_EXIT_ALL. listViewsEnd names list_change and
+#    rc_lock_waits. keepListChange stores the message in list_change, and
+#    ~ListViewOpen posts list_change and behind it LOCK_RC, both with
+#    postMsgFirst, which hands them out in this order.
 # 5. The GraphLCD and LCD4Linux threads name none of ->channelList,
 #    getActiveChannel, GetCurrentChannel( and FindChannel(; both call
 #    copyActiveChannel and LCD4Linux calls GetEpgId, whose first statements
@@ -51,6 +65,11 @@
 #    ~CChannelList stops it, and so does stopEventPainter, which the list
 #    hangs on OnBeforeSetupFonts, as SetupFonts frees the fonts the painter
 #    uses.
+# 7. The EPG views keep no channel while a window is open over them:
+#    CEventList::exec takes the name of its channel by value, class
+#    ChannelEntry in epgplus.h has no member that is a pointer to a
+#    CZapitChannel, and CEpgData::show names a channel pointer from ahead of
+#    its loop only there.
 #
 # Read as text after comments and #if 0 blocks are taken out. Only the names
 # above and their order are looked for, not the sense of a condition: a
@@ -72,8 +91,9 @@ SRC="$1"
 HERE=`dirname "$0"`
 FILES="src/gui/adzap.cpp src/neutrino.cpp src/gui/movieplayer.cpp src/gui/widget/hintbox.cpp
 	src/zapit/zapit.cpp src/gui/channellist.cpp src/gui/bouquetlist.cpp src/gui/epgplus.cpp
+	src/gui/eventlist.cpp src/gui/epgview.cpp
 	src/driver/glcd/glcd.cpp src/driver/lcd4l.cpp src/zapit/getservices.cpp
-	src/include/neutrinoMessages.h"
+	src/include/neutrinoMessages.h src/neutrino.h src/gui/eventlist.h src/gui/epgplus.h"
 for f in $FILES; do
 	[ -r "$SRC/$f" ] || { echo "check-list-reader-threads.sh: cannot read $SRC/$f" >&2; exit 1; }
 done
@@ -307,6 +327,7 @@ for at in `grep -E 'channelsInit[ \t]*\(' "$tmp/standby" | cut -d: -f1`; do
 done
 for def in 'int CChannelList::show(' 'int CChannelList::numericZap(' 'void CChannelList::virtual_zap_mode(' \
 	   'void CChannelList::zapTo(' 'void CChannelList::zapToChannel(' \
+	   'bool CChannelList::checkLockStatus(' \
 	   'int CBouquetList::show(' 'int EpgPlus::exec('; do
 	case "$def" in
 	*CChannelList*) f=channellist.cpp ;;
@@ -316,6 +337,13 @@ for def in 'int CChannelList::show(' 'int CChannelList::numericZap(' 'void CChan
 	need_body "$def" $f view src/gui/$f
 	first_statement "$tmp/view" | grep -q -E '^[0-9]+:[[:blank:]]*CNeutrinoApp::ListViewOpen[[:blank:]]+[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*;' ||
 		finding "src/gui/$f: the first statement of ${def#* }) is not a ListViewOpen"
+	# rule 4, for the views with a loop of their own
+	g=`line_of "$tmp/view" 'getMsg[A-Za-z_]*[ \t]*\('`
+	[ -z "$g" ] && continue
+	w=`line_of "$tmp/view" '(^|[^A-Za-z0-9_])while[ \t]*\('`
+	at=`line_of "$tmp/view" 'listViewsEnd[ \t]*\('`
+	[ -n "$w" ] && [ -n "$at" ] && [ "$w" -lt "$at" ] && [ "$at" -lt "$g" ] ||
+		finding "src/gui/$f:$g: the loop of ${def#* }) goes on with its list without asking whether the views are to close"
 done
 
 # 4. a list change in the zaps and in a hint
@@ -331,6 +359,61 @@ for def in 'int CChannelList::numericZap(' 'void CChannelList::virtual_zap_mode(
 			finding "src/gui/channellist.cpp:$at: the list change in ${def#* }) does not go back to the queue and end the loop"
 	fi
 done
+for e in EVT_SERVICESCHANGED EVT_BOUQUETSCHANGED; do
+	at=`line_of "$tmp/handlemsg" "msg[ \\t]*==[ \\t]*NeutrinoMessages::${e}([^A-Za-z0-9_]|\$)"`
+	if [ -z "$at" ]; then
+		finding "src/neutrino.cpp: CNeutrinoApp::handleMsg does not handle $e"
+	else
+		block neutrino.cpp "$at" | awk '
+			/(^|[^A-Za-z0-9_])if[ \t]*\([ \t]*keepListChange[ \t]*\(/ { kept = 1 }
+			/(^|[^A-Za-z0-9_])channelsInit[ \t]*\(/ { if (kept) ok = 1; exit }
+			END { exit !ok }' ||
+			finding "src/neutrino.cpp:$at: the branch of $e builds the lists anew without asking whether a view of them is open"
+	fi
+done
+at=`line_of "$tmp/handlemsg" 'msg[ \t]*==[ \t]*NeutrinoMessages::LOCK_RC([^A-Za-z0-9_]|$)'`
+if [ -z "$at" ]; then
+	finding "src/neutrino.cpp: CNeutrinoApp::handleMsg does not handle LOCK_RC"
+else
+	block neutrino.cpp "$at" | awk '
+		/(^|[^A-Za-z0-9_])if[ \t]*\(.*list_views_open/ { open = 1 }
+		/return .*cancel_all/ && open { closed = 1 }
+		/CRCLock/ { if (closed) ok = 1; exit }
+		END { exit !ok }' ||
+		finding "src/neutrino.cpp:$at: the remote is locked over an open view of the lists, which keeps a change of them until it is unlocked"
+fi
+for def in 'int CEventList::exec(' 'int CEpgData::show('; do
+	case "$def" in
+	*CEventList*) f=eventlist.cpp ;;
+	*) f=epgview.cpp ;;
+	esac
+	need_body "$def" $f over src/gui/$f
+	w=`line_of "$tmp/over" '(^|[^A-Za-z0-9_])while[ \t]*\(.*listViewsEnd[ \t]*\('`
+	g=`line_of "$tmp/over" 'getMsg[A-Za-z_]*[ \t]*\('`
+	[ -n "$w" ] && [ -n "$g" ] && [ "$w" -lt "$g" ] ||
+		finding "src/gui/$f: the loop of ${def#* }) goes on over a list without asking whether the views are to close"
+	awk '/handleMsg[ \t]*\(/ { h = NR }
+		/(^|[^A-Za-z0-9_])if[ \t]*\(.*listViewsEnd[ \t]*\(/ { l = NR }
+		/RETURN_EXIT_ALL/ && l && NR == l + 1 { r = l }
+		END { exit !(h && r > h) }' "$tmp/over" ||
+		finding "src/gui/$f: ${def#* }) does not tell the list below it to close when the views are to"
+done
+if want_body 'bool CNeutrinoApp::keepListChange(' neutrino.cpp keep src/neutrino.cpp; then
+	grep -q -E 'list_change[ \t]*=[ \t]*msg[ \t]*;' "$tmp/keep" ||
+		finding "src/neutrino.cpp: keepListChange does not keep the message"
+fi
+if want_body 'CNeutrinoApp::ListViewOpen::~ListViewOpen(' neutrino.cpp last src/neutrino.cpp; then
+	grep -q -E 'postMsgFirst[ \t]*\(.*list_change' "$tmp/last" ||
+		finding "src/neutrino.cpp: the last list view to close does not send the change that was kept"
+	grep -q -E 'postMsgFirst[ \t]*\(.*LOCK_RC' "$tmp/last" ||
+		finding "src/neutrino.cpp: the last list view to close does not lock the remote that was to be locked"
+	awk '/postMsgFirst[ \t]*\(.*list_change/ { change = 1 }
+		/postMsgFirst[ \t]*\(.*LOCK_RC/ && !change { early = 1 }
+		END { exit early }' "$tmp/last" ||
+		finding "src/neutrino.cpp: the last list view to close locks the remote ahead of the change of the lists"
+fi
+grep -E '(^|[^A-Za-z0-9_])listViewsEnd[ \t]*\(' "$tmp/neutrino.h" | grep 'list_change' | grep -q 'rc_lock_waits' ||
+	finding "src/neutrino.h: listViewsEnd does not ask for a change of the lists and for a lock of the remote"
 need_body 'int CHintBox::exec(' hintbox.cpp hint src/gui/widget/hintbox.cpp
 h=`line_of "$tmp/hint" 'handleMsg[ \t]*\('`
 at=`line_of "$tmp/hint" 'EVT_SERVICESCHANGED.*EVT_BOUQUETSCHANGED|EVT_BOUQUETSCHANGED.*EVT_SERVICESCHANGED'`
@@ -404,5 +487,27 @@ grep -q -E 'OnBeforeSetupFonts[ \t]*\.[ \t]*connect[ \t]*\([ \t]*sigc::mem_fun[ 
 body 'void CChannelList::stopEventPainter(' "$tmp/channellist.cpp" > "$tmp/fontstop"
 grep -q -E 'paint_events[ \t]*\([ \t]*-2[ \t]*\)' "$tmp/fontstop" ||
 	finding "src/gui/channellist.cpp: no CChannelList::stopEventPainter that stops the EPG painter"
+
+# 7. the EPG views
+grep -q -E '(^|[[:blank:]])int[[:blank:]]+exec[[:blank:]]*\([[:blank:]]*const[[:blank:]]+t_channel_id[[:blank:]]+[a-z_]+,[[:blank:]]*const[[:blank:]]+std::string[[:blank:]]+[a-z_]+[[:blank:]]*,' "$tmp/eventlist.h" ||
+	finding "src/gui/eventlist.h: CEventList::exec does not copy the name of its channel"
+at=`grep -n -E '^[[:blank:]]*class[[:blank:]]+ChannelEntry([^A-Za-z0-9_;]|$)' "$tmp/epgplus.h" | head -1 | cut -d: -f1`
+if [ -z "$at" ]; then
+	finding "src/gui/epgplus.h: no class ChannelEntry"
+elif block epgplus.h "$at" | grep -q -E 'CZapitChannel[[:blank:]]*\*[[:blank:]]*(const[[:blank:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*;'; then
+	finding "src/gui/epgplus.h:$at: an entry of EPG+ holds a pointer to its channel"
+fi
+need_body 'int CEpgData::show(' epgview.cpp view src/gui/epgview.cpp
+awk '{ n = $0; sub(/:.*/, "", n); sub(/^[0-9]+: /, "") }
+	/(^|[^A-Za-z0-9_])while[ \t]*\(.*listViewsEnd/ { l = 1 }
+	!l { s = $0
+		while (match(s, /CZapitChannel([ \t]+const)?[ \t]*\*[ \t]*(const[ \t]+)?[A-Za-z_][A-Za-z0-9_]*/)) {
+			q = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+			sub(/.*[* \t]/, "", q); p = p (p == "" ? "" : "|") q }
+		next }
+	p != "" && $0 ~ ("(^|[^A-Za-z0-9_>.])(" p ")([^A-Za-z0-9_]|$)") {
+		print "src/gui/epgview.cpp:" n ": the loop of CEpgData::show uses a channel from before a window" }
+' "$tmp/view" > "$tmp/view-hits"
+while read -r line; do finding "$line"; done < "$tmp/view-hits"
 
 exit $fail

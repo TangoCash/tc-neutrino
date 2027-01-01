@@ -42,6 +42,8 @@
 #include <sys/mount.h>
 #include <dirent.h>
 
+#include <curl/curl.h>
+
 #include <fstream>
 
 #include "global.h"
@@ -55,6 +57,7 @@
 #include <driver/fontrenderer.h>
 #include <driver/framebuffer.h>
 #include <driver/neutrinofonts.h>
+#include <driver/pinrules.h>
 #include <driver/rcinput.h>
 #include <driver/shutdown_count.h>
 #include <driver/record.h>
@@ -177,12 +180,14 @@
 #include <system/setting_helpers.h>
 #include <system/settings.h>
 #include <system/helpers.h>
+#include <system/recordname.h>
 #include <system/proc_tools.h>
 #include <system/stopsignal.h>
 #include <system/sysload.h>
 
 #include <timerdclient/timerdclient.h>
 #include <timerd/timermanager.h>
+#include <timerd/timerepg.h>
 
 #include <zapit/debug.h>
 #include <zapit/zapit.h>
@@ -324,6 +329,7 @@ CNeutrinoApp::CNeutrinoApp()
 	timeshift_pending       = false;
 	deferred_deepstandby	= false;
 	deferred_recheck_timer	= 0;
+	pip_timer		= 0;
 	webchannels_boot_check_done = false;
 	webchannels_retry_timer	= 0;
 	xmltv_delay_timer	= 0;
@@ -333,6 +339,8 @@ CNeutrinoApp::CNeutrinoApp()
 	current_muted		= 0;
 	recordingstatus		= 0;
 	list_views_open		= 0;
+	list_change		= 0;
+	rc_lock_waits		= false;
 	channels_changed	= false;
 	favorites_changed	= false;
 	bouquets_changed	= false;
@@ -965,7 +973,7 @@ int CNeutrinoApp::loadSetup(const char *fname)
 				while (struct dirent *e = readdir(d))
 				{
 					std::string filename = e->d_name;
-					if ((filename.find("_temp.ts") == filename.size() - 8) || (filename.find("_temp.xml") == filename.size() - 9))
+					if (recordname::isTimeshiftFile(filename))
 					{
 						std::string timeshiftdir_filename = timeshiftdir;
 						timeshiftdir_filename += "/" + filename;
@@ -1326,6 +1334,9 @@ int CNeutrinoApp::loadSetup(const char *fname)
 	g_settings.movieplayer_repeat_on = configfile.getInt32("movieplayer_repeat_on", CMoviePlayerGui::REPEAT_OFF);
 #if HAVE_CST_HARDWARE
 	g_settings.movieplayer_select_ac3_atype0 = configfile.getBool("movieplayer_select_ac3_atype0", false);
+#endif
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+	g_settings.movieplayer_spectrum = configfile.getInt32("movieplayer_spectrum", 1);
 #endif
 	g_settings.movieplayer_timeosd_while_searching = configfile.getInt32("movieplayer_timeosd_while_searching", 1);
 
@@ -2282,6 +2293,9 @@ void CNeutrinoApp::saveSetup(const char *fname)
 #if HAVE_CST_HARDWARE
 	configfile.setBool("movieplayer_select_ac3_atype0", g_settings.movieplayer_select_ac3_atype0);
 #endif
+#if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
+	configfile.setInt32("movieplayer_spectrum", g_settings.movieplayer_spectrum);
+#endif
 	configfile.setInt32("movieplayer_timeosd_while_searching", g_settings.movieplayer_timeosd_while_searching);
 
 	// filebrowser
@@ -2427,7 +2441,8 @@ static void clearBouquetChannels(CBouquetList *list)
    costs a reader that arrives in the window nothing it would not also see on
    a box whose bouquets are empty, which is a state every one of these lists
    reaches anyway. The set is the one channelsInit() replaces, so a list
-   added there belongs here too. */
+   added there belongs here too, and the lists CChannelList builds for one
+   view, which are empty for the rest of it. */
 void CNeutrinoApp::invalidateChannelLists(bool lock_held)
 {
 	/* Under the channel manager's own lock, although nothing here touches the
@@ -2464,6 +2479,8 @@ void CNeutrinoApp::invalidateChannelLists(bool lock_held)
 	clearBouquetChannels(RADIOallList);
 	clearBouquetChannels(RADIOwebList);
 	clearBouquetChannels(AllFavBouquetList);
+
+	CChannelList::clearLiveLists();
 
 	{
 		OpenThreads::ScopedLock<OpenThreads::Mutex> ids_lock(listChannelIdsMutex);
@@ -3243,6 +3260,35 @@ CNeutrinoApp::SystemMsgHold::~SystemMsgHold()
 		printf("[neutrino] %u held message(s) handed back\n", (unsigned) back.size());
 }
 
+CNeutrinoApp::ListViewOpen::~ListViewOpen()
+{
+	CNeutrinoApp *app = CNeutrinoApp::getInstance();
+	if (--app->list_views_open > 0)
+		return;
+	/* Ahead of the queue: they came in before what waits there. They are read in
+	   this order: the lists are built before the remote is locked. */
+	if (app->list_change != 0)
+	{
+		g_RCInput->postMsgFirst(app->list_change, 0);
+		app->list_change = 0;
+	}
+	if (app->rc_lock_waits)
+	{
+		app->rc_lock_waits = false;
+		g_RCInput->postMsgFirst(NeutrinoMessages::LOCK_RC, 0);
+	}
+}
+
+/* channelsInit would delete the lists an open view goes on with. What comes in
+   until the last one has closed ends in one rebuild. */
+bool CNeutrinoApp::keepListChange(const neutrino_msg_t msg)
+{
+	if (list_views_open == 0)
+		return false;
+	list_change = msg;
+	return true;
+}
+
 bool CNeutrinoApp::beginListEdit()
 {
 	return list_edits.held() || takeBouquetEdit(list_edits);
@@ -3576,7 +3622,6 @@ void CNeutrinoApp::InitZapitClient()
 		CZapitClient::EVT_PMT_CHANGED,
 		CZapitClient::EVT_TUNE_COMPLETE,
 		CZapitClient::EVT_BACK_ZAP_COMPLETE,
-		CZapitClient::EVT_WEBTV_ZAP_COMPLETE,
 	};
 
 	for (size_t i = 0; i < sizeof(zapit_event) / sizeof(zapit_event[0]); i++)
@@ -3929,8 +3974,7 @@ TIMER_START();
 	videoDecoder->SetCECEventCallback(cecEvent);
 #endif
 #if ENABLE_PIP
-	if (pipVideoDecoder[0] != NULL)
-		pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_x), pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, g_settings.screen_width, g_settings.screen_height);
+	placePip(mode);
 #endif
 
 	// reset videodecoder to fullscreen
@@ -3951,6 +3995,11 @@ TIMER_START();
 	bootstatus->step(45, "zapit client");
 	InitZapitClient();
 	g_Zapit->setStandby(false);
+	/* Leaving its standby, zapit zaps to the last channel by itself, and
+	   InitZapper zaps to it again. A web channel starts on this event, and
+	   its script runs with it, so the event is asked for only here: zapit
+	   answers setStandby when its own zap is through. */
+	g_Zapit->registerEvent(CZapitClient::EVT_WEBTV_ZAP_COMPLETE, 222, NEUTRINO_UDS_NAME);
 
 	/* Decided ahead of the phase because the phase starts the CEC link, and a box
 	   woken for a recording leaves the television alone until it is woken for real. */
@@ -4125,16 +4174,6 @@ TIMER_START();
 	// stop_daemons() has all it takes down
 	stopsignal::ready();
 
-	/* The two causes deserve different words, and they are no longer the same
-	 * question: the PC build brings zapit up even without a tuner, so a
-	 * missing tuner has to be reported on its own rather than as a zapit
-	 * failure. It merely costs live TV, while a failed socket or thread with
-	 * a tuner present is a real defect worth an error box. */
-	if (CFEManager::getInstance()->getFrontendCount() == 0)
-		DisplayInfoMessage(g_Locale->getText(LOCALE_ZAPIT_NO_TUNER));
-	else if (! zapit_init)
-		DisplayErrorMessage(g_Locale->getText(LOCALE_ZAPIT_INIT_FAILED));
-
 	bootstatus->step(85, "mounts and plugins");
 #ifndef ASSUME_MDEV
 	mkdir("/media/sda1", 0755);
@@ -4193,6 +4232,18 @@ TIMER_START();
 		cGLCD::unlockIcon(cGLCD::MUTE);
 #endif
 
+	/* The two causes deserve different words, and they are no longer the same
+	 * question: the PC build brings zapit up even without a tuner, so a
+	 * missing tuner has to be reported on its own rather than as a zapit
+	 * failure. It merely costs live TV, while a failed socket or thread with
+	 * a tuner present is a real defect worth an error box. The box reads
+	 * messages, and handleMsg answers them with the volume, the mute icon and
+	 * the plugins: not ahead of those. */
+	if (CFEManager::getInstance()->getFrontendCount() == 0)
+		DisplayInfoMessage(g_Locale->getText(LOCALE_ZAPIT_NO_TUNER));
+	else if (! zapit_init)
+		DisplayErrorMessage(g_Locale->getText(LOCALE_ZAPIT_INIT_FAILED));
+
 	if (show_startwizard) {
 		bootstatus->hide();
 		CStartUpWizard startwizard;
@@ -4209,8 +4260,17 @@ TIMER_START();
 	if(loadSettingsErg) {
 		bootstatus->hide();
 		dprintf(DEBUG_INFO, "config file or options missing\n");
-		ShowHint(LOCALE_MESSAGEBOX_INFO, loadSettingsErg ==  1 ? g_Locale->getText(LOCALE_SETTINGS_NOCONFFILE)
-				: g_Locale->getText(LOCALE_SETTINGS_MISSINGOPTIONSCONFFILE));
+		{
+			/* A standby asked for from outside meanwhile must not run
+			   inside this hint: InitZapper sets the mode to TV or radio
+			   below and does not wake the box, so what standby switched
+			   off would stay off, the framebuffer among it. The hold
+			   closes the hint instead and puts the message ahead of the
+			   others; nothing reads it before the mode is set. */
+			SystemMsgHold hold;
+			ShowHint(LOCALE_MESSAGEBOX_INFO, loadSettingsErg ==  1 ? g_Locale->getText(LOCALE_SETTINGS_NOCONFFILE)
+					: g_Locale->getText(LOCALE_SETTINGS_MISSINGOPTIONSCONFFILE));
+		}
 		configfile.setModifiedFlag(true);
 		saveSetup(NEUTRINO_SETTINGS_FILE);
 	}
@@ -4263,8 +4323,7 @@ TIMER_STOP("################################## after all #######################
 	if (g_info.hw_caps->can_pip)
 	{
 		CZapit::getInstance()->OpenPip(0);
-		if (pipVideoDecoder[0])
-			pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_x), pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, frameBuffer->getScreenWidth(true), frameBuffer->getScreenHeight(true));
+		placePip(NeutrinoModes::mode_tv);
 		usleep(100);
 		CZapit::getInstance()->StopPip(0);
 	}
@@ -4340,7 +4399,9 @@ void CNeutrinoApp::RealRun()
 	if (g_settings.power_standby || init_cec_setting || file_exists(FLAGDIR "/.power_standby"))
 	{
 		unlink(FLAGDIR "/.power_standby");
-		standbyMode(true, true);
+		// Unless a window of the start took a standby already.
+		if (mode != NeutrinoModes::mode_standby)
+			standbyMode(true, true);
 	}
 
 	//cCA::GetInstance()->Ready(true);
@@ -4564,10 +4625,13 @@ void CNeutrinoApp::RealRun()
 				else
 				{
 					t_channel_id pip_channel_id = CZapit::getInstance()->GetPipChannelID();
+					const t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 					if (pip_channel_id)
 						g_Zapit->stopPip();
-					else
-						StartPip(CZapit::getInstance()->GetCurrentChannelID());
+					else if (mode == NeutrinoModes::mode_radio || mode == NeutrinoModes::mode_webradio)
+						StartRadioPip();
+					else if (g_RemoteControl->shows(live_channel_id)) // not a picture held back for the PIN
+						StartPip(live_channel_id);
 				}
 			}
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
@@ -4593,10 +4657,16 @@ void CNeutrinoApp::RealRun()
 			else if ((msg == (neutrino_msg_t) g_settings.key_pip_swap) && g_info.hw_caps->can_pip) {
 				t_channel_id pip_channel_id = CZapit::getInstance()->GetPipChannelID();
 				t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
-				if (pip_channel_id && (pip_channel_id != live_channel_id)) {
+				/* In radio mode the PiP channel is not in the channel list, and
+				   the radio channel has no picture for the PiP window. */
+				bool radio = mode == NeutrinoModes::mode_radio || mode == NeutrinoModes::mode_webradio;
+				if (!radio && pip_channel_id && (pip_channel_id != live_channel_id)) {
+					/* a picture held back for the PIN is not shown small either */
+					const bool shown = g_RemoteControl->shows(live_channel_id);
 					g_Zapit->stopPip();
 					channelList->zapTo_ChannelID(pip_channel_id);
-					StartPip(live_channel_id);
+					if (shown)
+						StartPip(live_channel_id);
 				}
 			}
 			else if (((msg == (neutrino_msg_t) g_settings.key_pip_rotate_cw) || (msg == (neutrino_msg_t) g_settings.key_pip_rotate_ccw)) && g_info.hw_caps->can_pip) {
@@ -4795,6 +4865,12 @@ static bool showsProgramme(int m)
 {
 	return m == NeutrinoModes::mode_tv || m == NeutrinoModes::mode_radio ||
 	       m == NeutrinoModes::mode_webtv || m == NeutrinoModes::mode_webradio;
+}
+
+bool CNeutrinoApp::showsLive() const
+{
+	// a recording that takes the live tuner sets the mode under a film too
+	return showsProgramme(mode) && !CMoviePlayerGui::getInstance().Playing();
 }
 
 // A shift asked for over the wire, from the main loop: only in a mode that shows a programme.
@@ -5287,6 +5363,20 @@ void CNeutrinoApp::xmltv_webtv_started()
 	printf("[xmltv] web channel started, epg read put off to %d s\n", sec);
 }
 
+/* A standby or a change of mode read by a window ahead of InitZapper, the start
+   wizard for one. The web server answers by then, but InitZapper has yet to
+   build the channel lists a change of mode zaps in, and it sets the mode without
+   waking a box that went into standby before. */
+bool CNeutrinoApp::refusedWhileStarting(const neutrino_msg_t msg) const
+{
+	if (!stillStarting())
+		return false;
+	if (msg != NeutrinoMessages::STANDBY_ON && msg != NeutrinoMessages::STANDBY_TOGGLE && msg != NeutrinoMessages::CHANGEMODE)
+		return false;
+	printf("[neutrino] still starting, standby or change of mode not taken (msg %x)\n", (int) msg);
+	return true;
+}
+
 int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 {
 	/* Whether this came straight from the main loop, taken first and cleared,
@@ -5300,6 +5390,10 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	if (held_msgs.hold(_msg, data))
 		return messages_return::cancel_all | messages_return::handled;
 
+	// Ahead of the announcement below as well: what is refused does not happen.
+	if (refusedWhileStarting(_msg))
+		return messages_return::handled;
+
 	/* Ahead of everything below, because the branches that follow return early
 	   and free the payload as they go. */
 	coreapi::publishFromMessage(_msg, data);
@@ -5310,6 +5404,9 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	if(msg == NeutrinoMessages::EVT_WEBTV_RESTART) {
 		t_channel_id chid = *(t_channel_id *) data;
 		printf("EVT_WEBTV_RESTART: %" PRIx64 "\n", chid);
+		// this start can ask for the PIN, and no second prompt opens over an open one
+		if (CZapProtection::holdBack(msg, data))
+			return messages_return::handled;
 		if (mode == NeutrinoModes::mode_webtv || mode == NeutrinoModes::mode_webradio)
 			xmltv_webtv_started();
 		if (mode != NeutrinoModes::mode_webtv && mode != NeutrinoModes::mode_webradio) {
@@ -5347,12 +5444,41 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 					delete [] (unsigned char*) data;
 					return messages_return::handled;
 				}
+				const t_channel_id asked_id = CZapProtection::askedChannel();
+				if (asked_id == chid) {
+					// the start that asks for the PIN goes on with it
+					delete [] (unsigned char*) data;
+					return messages_return::handled;
+				}
+				/* No second prompt opens over the one that is open, and this
+				 * channel may need its own. The one for the channel before
+				 * closes once the zap is taken over, the one for PiP with its
+				 * answer; the start follows then. */
+				if (CZapProtection::holdBack(msg, data))
+					return messages_return::handled;
+				if (g_RemoteControl->current_channel_id != chid) {
+					/* zapit reports the zap itself only after this event.
+					 * A channel zapped to from outside is taken over
+					 * first: the PIN for it goes by the channel selected.
+					 * A zap of the box under way wins and is sent again. */
+					g_RemoteControl->handleMsg(NeutrinoMessages::EVT_ZAP_COMPLETE, data);
+					if (g_RemoteControl->current_channel_id != chid) {
+						delete [] (unsigned char*) data;
+						return messages_return::handled;
+					}
+				}
 				if (CMoviePlayerGui::getInstance().RestartBackground(cc->getUrl(), cc->getName(), cc->getChannelID(), cc->getScriptName())) {
 					printf("[webtv] zap complete: restart accepted channel=%llx\n", (unsigned long long)chid);
 #ifdef ENABLE_GRAPHLCD
 					/* webtv sends no EVT_ZAP_COMPLETE: this is its success. */
 					cGLCD::releaseZapFailure();
 #endif
+					delete [] (unsigned char*) data;
+				}
+				else if (CZapit::getInstance()->GetCurrentChannelID() != chid)
+				{
+					/* a timer or the network changed the channel while the PIN was asked for */
+					printf("[webtv] zap complete: another channel by now, dropped channel=%llx\n", (unsigned long long)chid);
 					delete [] (unsigned char*) data;
 				}
 				else
@@ -5451,6 +5577,12 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			tryDeferredDeepStandby();
 			return messages_return::handled;
 		}
+#if ENABLE_PIP
+		if (pip_timer && data == pip_timer) {
+			closeLockedPip();
+			return messages_return::handled;
+		}
+#endif
 		if(xmltv_delay_timer && data == xmltv_delay_timer) {
 			xmltv_delay_timer = 0;
 			/* As the hourly read: in standby only where the EPG scan
@@ -5758,6 +5890,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	}
 	else if( msg == NeutrinoMessages::EVT_SERVICESCHANGED ) {
 		printf("NeutrinoMessages::EVT_SERVICESCHANGED\n");fflush(stdout);
+		if (keepListChange(msg))
+			return messages_return::handled;
 		channelsInit();
 		t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 		adjustToChannelID(live_channel_id);//FIXME what if deleted ?
@@ -5770,6 +5904,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	}
 	else if( msg == NeutrinoMessages::EVT_BOUQUETSCHANGED ) {
 		printf("NeutrinoMessages::EVT_BOUQUETSCHANGED\n");fflush(stdout);
+		if (keepListChange(msg))
+			return messages_return::handled;
 		channelsInit();
 		t_channel_id live_channel_id = CZapit::getInstance()->GetCurrentChannelID();
 		adjustToChannelID(live_channel_id);//FIXME what if deleted ?
@@ -5969,7 +6105,8 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			return messages_return::handled | messages_return::cancel_all;
 		CTimerd::EventInfo * eventinfo = (CTimerd::EventInfo *) data;
 		const t_channel_id channel_id = eventinfo->channel_id;
-		if (zapPossible(channel_id)) {
+		// While the box still starts, InitZapper picks the mode and the channel.
+		if (!stillStarting() && zapPossible(channel_id)) {
 			bool isTVMode = CServiceManager::getInstance()->IsChannelTVChannel(channel_id);
 
 			// Before the current channel test, which means nothing in standby.
@@ -6158,6 +6295,11 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 		// Resolves automatically once nothing is pending (see tryDeferredDeepStandby).
 		if (g_info.hw_caps->can_shutdown &&
 		    g_settings.shutdown_block_while_recording && hasPendingRecording()) {
+			// No standby before the start has set the mode, see refusedWhileStarting.
+			if (stillStarting()) {
+				printf("[neutrino] still starting, shutdown not taken: a recording is pending\n");
+				return messages_return::handled;
+			}
 			deferred_deepstandby = true;
 			if (!deferred_recheck_timer)
 				deferred_recheck_timer = g_RCInput->addTimer(60*1000*1000, false);
@@ -6265,7 +6407,25 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 	}
 	else if (msg == NeutrinoMessages::LOCK_RC)
 	{
+		/* The lock reads all messages until it is taken off, and a change of
+		   the lists would wait that long for the views below it: they close
+		   first, and the last one sends the message again. */
+		if (list_views_open > 0)
+		{
+			rc_lock_waits = true;
+			return messages_return::cancel_all | messages_return::handled;
+		}
 		CRCLock::getInstance()->exec(NULL, CRCLock::NO_USER_INPUT);
+		return messages_return::handled;
+	}
+	else if (msg == NeutrinoMessages::UNLOCK_RC)
+	{
+		/* The lock may not be on yet: held back for the bouquet editor, waiting
+		   for the views to close, or with its message on the screen. No window
+		   closes for it: the one that has read this can be another's. */
+		held_msgs.drop(NeutrinoMessages::LOCK_RC);
+		rc_lock_waits = false;
+		CRCLock::getInstance()->unlock();
 		return messages_return::handled;
 	}
 	else if (msg == NeutrinoMessages::LOCK_RC_EXTERN || msg == NeutrinoMessages::UNLOCK_RC_EXTERN)
@@ -6322,11 +6482,12 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			if ((data & NeutrinoModes::norezap) != NeutrinoModes::norezap) {
 				CZapitChannel * cc = CZapit::getInstance()->GetCurrentChannel();
 				if (cc && IS_WEBCHAN(cc->getChannelID())) {
-					if (!CMoviePlayerGui::getInstance().RestartBackground(cc->getUrl(), cc->getName(), cc->getChannelID(), cc->getScriptName())) {
+					const t_channel_id web_id = cc->getChannelID();
+					if (!CMoviePlayerGui::getInstance().RestartBackground(cc->getUrl(), cc->getName(), web_id, cc->getScriptName())) {
 						/* EVT_ZAP_FAILED payload must be heap-allocated: the
 						 * RC_WithData cleanup above delete[]s it after handling. */
 						unsigned char *chid = new unsigned char[sizeof(t_channel_id)];
-						*(t_channel_id*)chid = cc->getChannelID();
+						*(t_channel_id*)chid = web_id;
 						g_RCInput->postMsg(NeutrinoMessages::EVT_ZAP_FAILED, (neutrino_msg_data_t) chid);
 					}
 				}
@@ -6424,7 +6585,7 @@ int CNeutrinoApp::handleMsg(const neutrino_msg_t _msg, neutrino_msg_data_t data)
 			standbyMode(false);
 		}
 		// Still starting, the screens the player draws on are not there yet.
-		if (mode == NeutrinoModes::mode_unknown || !channelList)
+		if (stillStarting())
 			return messages_return::handled;
 		/* A shift still waiting would start once this play ended, long
 		   after it was asked for: a play that is taken calls it off. */
@@ -6925,7 +7086,7 @@ void CNeutrinoApp::saveEpg(int _mode)
 void CNeutrinoApp::tvMode(bool rezap)
 {
 	if (mode == NeutrinoModes::mode_webradio) {
-		CMoviePlayerGui::getInstance().setLastMode(NeutrinoModes::mode_unknown);
+		CMoviePlayerGui::getInstance(true).setLastMode(NeutrinoModes::mode_unknown); // web channels play in the background instance
 		CMoviePlayerGui::getInstance().stopPlayBack();
 		CVFD::getInstance()->ShowIcon(FP_ICON_TV, false);
 		rezap = true;
@@ -6953,10 +7114,7 @@ void CNeutrinoApp::tvMode(bool rezap)
 
 #ifdef ENABLE_PIP
 	if (g_info.hw_caps->can_pip)
-	{
-		if (pipVideoDecoder[0])
-			pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_x), pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, frameBuffer->getScreenWidth(true), frameBuffer->getScreenHeight(true));
-	}
+		placePip(NeutrinoModes::mode_tv);
 #endif
 
 #if 0
@@ -7226,8 +7384,7 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 		coreapi::holdCecPower(false, true, leaveTv);
 		videoDecoder->Standby(false);
 		CEpgScan::getInstance()->Stop();
-		CSectionsdClient::CurrentNextInfo dummy;
-		g_InfoViewer->getEPG(0, dummy);
+		g_InfoViewer->forgetEPG();
 		g_RCInput->killTimer(fst_timer);
 
 #ifdef ENABLE_GRAPHLCD
@@ -7290,7 +7447,16 @@ void CNeutrinoApp::standbyMode(bool bOnOff, bool fromDeepStandby, bool leaveTv)
 		channelList->setSelected(0xfffffff); /* make sure that zapTo_ChannelID will zap */
 		channelList->zapTo_ChannelID(live_channel_id);
 #endif
-		channelList->zapTo_ChannelID(live_channel_id, true); /* force re-zap */
+		/* A locked channel is held back until its time without a new PIN is
+		   checked. The zap does not leave it, so that time does not start over. */
+		CZapitChannel *live = CServiceManager::getInstance()->FindChannel(g_RemoteControl->current_channel_id);
+		if (live && streamsetup::pinNeeded(g_settings.parentallock_prompt == PARENTALLOCK_PROMPT_NEVER,
+						   live->Locked(), g_settings.parentallock_defaultlocked != 0))
+			g_RemoteControl->stopvideo();
+		/* force re-zap. Without one, for a channel the list does not hold, the
+		   lock status still has to come */
+		if (!channelList->zapTo_ChannelID(live_channel_id, true))
+			g_InfoViewer->reportEPG();
 
 		g_Sectionsd->setPauseScanning(false);
 
@@ -7322,7 +7488,7 @@ void CNeutrinoApp::radioMode(bool rezap)
 	//printf("radioMode: rezap %s\n", rezap ? "yes" : "no");
 	INFO("rezap %d current mode %s", rezap, neutrinoMode_to_string(mode));
 	if (mode == NeutrinoModes::mode_webtv) {
-		CMoviePlayerGui::getInstance().setLastMode(NeutrinoModes::mode_unknown);
+		CMoviePlayerGui::getInstance(true).setLastMode(NeutrinoModes::mode_unknown); // web channels play in the background instance
 		CMoviePlayerGui::getInstance().stopPlayBack();
 		CVFD::getInstance()->ShowIcon(FP_ICON_TV, false);
 	}
@@ -7342,14 +7508,13 @@ void CNeutrinoApp::radioMode(bool rezap)
 #ifdef ENABLE_PIP
 	if (g_info.hw_caps->can_pip)
 	{
-		if (pipVideoDecoder[0])
-			pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_radio_x), pip_recalc_pos_y(g_settings.pip_radio_y), g_settings.pip_radio_width, g_settings.pip_radio_height, frameBuffer->getScreenWidth(true), frameBuffer->getScreenHeight(true));
+		placePip(NeutrinoModes::mode_radio);
 	}
 #endif
 
 	CRecordManager::getInstance()->StopAutoRecord();
 
-	if (mode != NeutrinoModes::mode_webtv && mode != NeutrinoModes::mode_webradio) {
+	if (mode != NeutrinoModes::mode_webradio) {
 		/*
 		  FIXME:
 		  frameBuffer->paintBackground() is clearing display.
@@ -7366,8 +7531,12 @@ void CNeutrinoApp::radioMode(bool rezap)
 	if (g_settings.radiotext_enable && !g_Radiotext)
 		g_Radiotext = new CRadioText;
 
-	if( rezap )
+	if( rezap ) {
+		/* The zap to a web channel leaves the TV channel running, and a decoder
+		   that is still fed does not take the radio picture. */
+		g_Zapit->stopPlayBack();
 		channelRezap();
+	}
 	showRadioPicture();
 
 	videoDecoder->SetSyncMode((AVSYNC_TYPE)AVSYNC_DISABLED);
@@ -7392,10 +7561,13 @@ void CNeutrinoApp::channelRezap()
 	else
 		return;
 
-	if(CServiceManager::getInstance()->FindChannel(last_chid))
-		channelList->zapTo_ChannelID(last_chid, true);
-	else
+	CZapitChannel *channel = CServiceManager::getInstance()->FindChannel(last_chid);
+	if (channel == NULL)
 		channelList->zapTo(0, true);
+	/* A channel that only a favourite still names is not in this list. It
+	   is zapped to like a pick from the favourites. */
+	else if (!channelList->zapTo_ChannelID(last_chid, true))
+		channelList->zapToChannel(channel, true);
 }
 
 /* The radio text reader is pointed at a channel's audio when the infobar
@@ -7456,7 +7628,7 @@ void CNeutrinoApp::StartAVInputPiP()
 		pipVideoDemux[0]->Start();
 		pipVideoDecoder[0]->Start(0, 0, 0);
 		pipVideoDecoder[0]->open_AVInput_Device();
-		pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_x), pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, g_settings.screen_width, g_settings.screen_height);
+		placePip(mode);
 		pipVideoDecoder[0]->ShowPig(1);
 	}
 	avinput_pip = true;
@@ -7808,6 +7980,16 @@ bool CNeutrinoApp::changeNotify(const neutrino_locale_t /*OptionName*/, void * /
 void CNeutrinoApp::stopDaemonsForFlash()
 {
 	stopsignal::begin();
+#ifdef ENABLE_NI_WEB
+	/* The requests read what is deleted next: one served after that can end the
+	   program, and with it the flash, half way through. As in ExitRun, the
+	   server goes first and then the tool calls of AI clients. */
+	httpd::stop();
+#ifdef ENABLE_MCP
+	if (!httpd::mcp::drain(httpd::mcp::limits().call_timeout_ms))
+		printf("[neutrino] calls of AI clients still running before the flash\n");
+#endif
+#endif
 	// Closed to the bouquet writers as in ExitRun.
 	coreapi::editgate::closing();
 	// as at a restart: AdZap's worker ends ahead of zapit
@@ -7998,6 +8180,10 @@ int main(int argc, char **argv)
 	g_Radiotext = NULL;
 	g_Zapit = NULL;
 	setDebugLevel(DEBUG_NORMAL);
+	/* before the first thread starts, and install() starts one: a transfer
+	   would do it as well, but not safely while another thread is at its
+	   first one */
+	curl_global_init(CURL_GLOBAL_DEFAULT);
 	// SIGTERM and SIGINT, before the first thread starts
 	stopsignal::install(endOnSignal, endBesideGui);
 	signal(SIGHUP, SIG_IGN);
@@ -8332,25 +8518,64 @@ void CNeutrinoApp::getAnnounceEpgName(CTimerd::RecordingInfo * eventinfo, std::s
 		zAddData = g_Locale->getText(LOCALE_TIMERLIST_PROGRAM_UNKNOWN);
 	}
 
-	if(eventinfo->epg_id!=0) {
-		CEPGData epgdata;
+	CEPGData epgdata;
+	if (eventinfo->epg_id != 0 && !CEitManager::getInstance()->getEPGid(eventinfo->epg_id, eventinfo->epg_starttime, &epgdata))
+		epgdata.title.clear();
+	const std::string title = timerepg::shownTitle(eventinfo->epgTitle, eventinfo->epgTitleGiven, epgdata.title);
+	if (!title.empty()) {
 		zAddData += " :\n";
-		if (CEitManager::getInstance()->getEPGid(eventinfo->epg_id, eventinfo->epg_starttime, &epgdata)) {
-			zAddData += epgdata.title;
-		}
-		else if(strlen(eventinfo->epgTitle)!=0) {
-			zAddData += eventinfo->epgTitle;
-		}
-	}
-	else if(strlen(eventinfo->epgTitle)!=0) {
-		zAddData += " :\n";
-		zAddData += eventinfo->epgTitle;
+		zAddData += title;
 	}
 
 	name += zAddData;
 }
 
 #if ENABLE_PIP
+/* Radio has no picture of its own for PiP: show the television channel seen last. */
+void CNeutrinoApp::StartRadioPip()
+{
+#if HAVE_ARM_HARDWARE // elsewhere no picture takes the decoder of PiP
+	if (!cVideo::PipDecoderFree())
+		return;
+#endif
+	const t_channel_id channel_id = CZapit::getInstance()->GetLastTVChannel();
+	CZapitChannel * channel = CServiceManager::getInstance()->FindChannel(channel_id);
+	/* PiP needs a tuner, a web channel has none */
+	if (IS_WEBCHAN(channel_id))
+		return;
+	/* the key does not get around the PIN */
+	if (!channel || CChannelList::pipNeedsPin(channel))
+		return;
+
+	StartPip(channel_id);
+}
+
+/* A programme that begins while PiP shows its channel may ask for the PIN. No
+   lock status comes for that channel, so a timer looks as long as PiP is open:
+   every screen hands its ticks on, a film and a menu as well. */
+void CNeutrinoApp::watchPip()
+{
+	if (!pip_timer)
+		pip_timer = g_RCInput->addTimer(5*1000*1000, false);
+}
+
+void CNeutrinoApp::closeLockedPip()
+{
+	bool open = false;
+	for (int i = 0; i < g_info.hw_caps->pip_devs; i++)
+	{
+		const t_channel_id channel_id = CZapit::getInstance()->GetPipChannelID(i);
+		CZapitChannel *channel = channel_id ? CServiceManager::getInstance()->FindChannel(channel_id) : NULL;
+		// by zapit's thread, which may be stopping it as well, for a zap
+		if (channel && CChannelList::lockedProgramme(channel))
+			g_Zapit->stopPip(i);
+		else if (channel_id)
+			open = true;
+	}
+	if (!open)
+		g_RCInput->killTimer(pip_timer);
+}
+
 bool CNeutrinoApp::StartPip(const t_channel_id channel_id, int pip)
 {
 	bool ret = false;
@@ -8376,14 +8601,12 @@ bool CNeutrinoApp::StartPip(const t_channel_id channel_id, int pip)
 			DisplayErrorMessage(g_Locale->getText(LOCALE_VIDEOMENU_PIP_ERROR));
 		}
 		else
+		{
+			watchPip();
 			ret = true;
+		}
 	}
 	return ret;
-}
-
-int CNeutrinoApp::pip_recalc_pos_x(int x)
-{
-	return pip_recalc_pos_x(x, g_settings.pip_width, g_settings.pip_rotate_lastpos);
 }
 
 int CNeutrinoApp::pip_recalc_pos_x(int x, int width, int pos)
@@ -8406,11 +8629,6 @@ int CNeutrinoApp::pip_recalc_pos_x(int x, int width, int pos)
 	return new_x;
 }
 
-int CNeutrinoApp::pip_recalc_pos_y(int y)
-{
-	return pip_recalc_pos_y(y, g_settings.pip_height, g_settings.pip_rotate_lastpos);
-}
-
 int CNeutrinoApp::pip_recalc_pos_y(int y, int height, int pos)
 {
 	int new_y = y;
@@ -8431,6 +8649,25 @@ int CNeutrinoApp::pip_recalc_pos_y(int y, int height, int pos)
 	return new_y;
 }
 
+void CNeutrinoApp::placePip(int for_mode, int pip)
+{
+	if (!pipVideoDecoder[pip])
+		return;
+
+#if ENABLE_QUADPIP
+	if (CQuadPiPSetup::placeWindow(pip))
+		return;
+#endif
+
+	const bool radio = for_mode == NeutrinoModes::mode_radio || for_mode == NeutrinoModes::mode_webradio;
+	const int x = radio ? g_settings.pip_radio_x : g_settings.pip_x;
+	const int y = radio ? g_settings.pip_radio_y : g_settings.pip_y;
+	const int width = radio ? g_settings.pip_radio_width : g_settings.pip_width;
+	const int height = radio ? g_settings.pip_radio_height : g_settings.pip_height;
+
+	pipVideoDecoder[pip]->Pig(pip_recalc_pos_x(x, width, g_settings.pip_rotate_lastpos), pip_recalc_pos_y(y, height, g_settings.pip_rotate_lastpos), width, height, frameBuffer->getScreenWidth(true), frameBuffer->getScreenHeight(true));
+}
+
 void CNeutrinoApp::pip_rotate(int cw)
 {
 	if (pipVideoDecoder[0] && !pipVideoDecoder[0]->getBlank())
@@ -8441,7 +8678,7 @@ void CNeutrinoApp::pip_rotate(int cw)
 		if (g_settings.pip_rotate_lastpos > PIP_DOWN_LEFT)
 			g_settings.pip_rotate_lastpos = PIP_UP_LEFT;
 
-		pipVideoDecoder[0]->Pig(pip_recalc_pos_x(g_settings.pip_x), pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, g_settings.screen_width, g_settings.screen_height);
+		placePip(mode);
 	}
 }
 #endif

@@ -30,7 +30,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <dirent.h>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 #include <atomic>
 #include <system/helpers.h>
 
@@ -44,6 +47,7 @@
 #include <driver/abstime.h>
 
 #include "xmlutil.h"
+#include "xmltvtime.h"
 #include "eitd.h"
 #include "debug.h"
 #include <system/set_threadname.h>
@@ -284,8 +288,8 @@ void deleteOldfileEvents(const char *epgdir)
 				file +="/";
 				file +=filename;
 				unlink(file.c_str());
-				filter = xmlNextNode(filter);
 			}
+			filter = xmlNextNode(filter);
 		}
 		xmlFreeDoc(filter_parser);
 	}
@@ -491,31 +495,11 @@ struct XMLTVReadAtWork
 };
 }
 
-/* An XMLTV time, "YYYYMMDDhhmmss +hhmm", as seconds since the epoch: the wall
-   clock of the zone it names, UTC without one. mktime() is no help here, it
-   reads the fields as local time and puts the local offset into tm_gmtoff, so
-   that only sources written in UTC came out right. */
-static time_t xmltvTime(const char *s)
-{
-	struct tm t;
-	char sign = '+';
-	int offset_h = 0;
-	int offset_m = 0;
-
-	memset(&t, 0, sizeof(t));
-	t.tm_mday = 1;
-	if (s)
-		sscanf(s, "%4d%2d%2d%2d%2d%2d %c%2d%2d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec, &sign, &offset_h, &offset_m);
-	t.tm_year -= 1900;
-	t.tm_mon -= 1;
-	return timegm(&t) - (sign == '-' ? -1 : 1) * (offset_h * 60 * 60 + offset_m * 60);
-}
-
 bool readEventsFromXMLTV(std::string &epgname, int &ev_count, bool delete_after)
 {
 	/* counted while it reads its file, one of the box or the one fetched,
-	   and puts its events in, and only then: the fetch before it can take a
-	   quarter of an hour */
+	   and puts its events in, and only then: the fetch before it, with its
+	   tries, can take an hour */
 	XMLTVReadAtWork at_work;
 	xmlDocPtr event_parser = NULL;
 	xmlNodePtr tv;
@@ -524,6 +508,9 @@ bool readEventsFromXMLTV(std::string &epgname, int &ev_count, bool delete_after)
 	t_transport_stream_id tsid = 0;
 	t_service_id sid = 0;
 	std::map<std::string,t_channel_id> cache_epgid;
+	// seconds this reading waits for channels that are being read in anew
+	int patience = 60;
+	bool complete = true;
 
 	if (!(event_parser = parseXmlFile(epgname.c_str())))
 	{
@@ -553,12 +540,20 @@ bool readEventsFromXMLTV(std::string &epgname, int &ev_count, bool delete_after)
 		}
 
 		const time_t start_time = xmltvTime(start);
-		const time_t duration = xmltvTime(stop) - start_time;
+		const time_t stop_time = xmltvTime(stop);
+
+		// neither is one whose start is no time, or that ends before it starts
+		if (start_time < 0 || stop_time < start_time)
+		{
+			programme = xmlNextNode(programme);
+			continue;
+		}
+		const time_t duration = stop_time - start_time;
 
 		t_channel_id epgid = 0;
 		time_t current_time;
 		time(&current_time);
-		double time_diff = difftime(current_time, start_time + duration);
+		double time_diff = difftime(current_time, stop_time);
 
 		// just loads events if they end is in the future
 		if (time_diff < 0)
@@ -570,7 +565,19 @@ bool readEventsFromXMLTV(std::string &epgname, int &ev_count, bool delete_after)
 			}
 			if (epgid == 0)
 			{
-				epgid = getepgid(chan);
+				bool whole = true;
+				epgid = getepgid(tchan, whole);
+				while (!whole && patience > 0)
+				{
+					sleep(1);
+					--patience;
+					epgid = getepgid(tchan, whole);
+				}
+				if (!whole)
+				{
+					complete = false;
+					break;
+				}
 				if (epgid == 0)
 					epgid = 1;//skip check channels not found in channellist
 				cache_epgid[tchan] = epgid;
@@ -631,13 +638,16 @@ bool readEventsFromXMLTV(std::string &epgname, int &ev_count, bool delete_after)
 
 	xmlFreeDoc(event_parser);
 
+	if (!complete)
+		debug(DEBUG_ERROR, "%s left after %d events, the channels are still being read in anew", epgname.c_str(), ev_count);
+
 	if (delete_after)
 	{
 		if (unlink(epgname.c_str()))
 			printf("Failed to delete file: %s\n", epgname.c_str());
 	}
 
-	return true;
+	return complete;
 }
 
 /* The ID a channel has in the XMLTV guides, out of its EPG map ("#ID=channel"),
@@ -657,38 +667,43 @@ static std::string xmltvID(CZapitChannel *channel, t_channel_id &epgid)
    carry the same ID (SD and HD, say): the events are kept once, under the first
    of them, and the others point there by their EPG ID. A reload of the channels
    makes them all anew, so this outlives it. Held under the channel lock. */
-struct XMLTVOwner
-{
-	t_channel_id id;
-	bool read;	// a guide with the ID was read, not only a channel with it
-};
-static std::map<std::string, XMLTVOwner> xmltv_owners;
+static std::map<std::string, t_channel_id> xmltv_owners;
 
-static XMLTVOwner &ownerOf(const std::string &id, t_channel_id first)
+// points the channel to the owner of its XMLTV ID; false for the owner itself
+static bool linkToOwner(CZapitChannel *channel, t_channel_id owner)
 {
-	const XMLTVOwner owner = { first, false };
-	return xmltv_owners.insert(std::make_pair(id, owner)).first->second;
+	if ((channel->getChannelID() & 0xFFFFFFFFFFFFULL) == owner)
+		return false;
+
+	channel->shareEPG(owner);
+	return true;
 }
 
-static void linkToOwner(CZapitChannel *channel, t_channel_id owner)
+/* The channel the events of an XMLTV ID go to, 0 when none carries the ID.
+   whole is false while the channels are being read in anew: they say nothing
+   about the ID then. */
+t_channel_id getepgid(const std::string &epg_name, bool &whole)
 {
-	if ((channel->getChannelID() & 0xFFFFFFFFFFFFULL) != owner)
-		channel->setEPGid(owner);
-}
-
-t_channel_id getepgid(std::string epg_name)
-{
-	t_channel_id epgid = 0;
-
-	if (epg_name.empty())
+	whole = true;
+	// without a tuner zapit ends its start before it makes the bouquets
+	if (epg_name.empty() || g_bouquetManager == NULL)
 		return 0;
 
 	/* The walk runs on an XMLTV reader thread of sectionsd; a reload of the
 	   channels frees the channels and the bouquets under this lock, and
 	   rebuilding() alone cannot keep one from starting after it was asked. */
 	CServiceManager::ChannelGuard guard;
-	CBouquetManager::ChannelIterator cit = g_bouquetManager->tvChannelsBegin();
 
+	const std::map<std::string, t_channel_id>::const_iterator known = xmltv_owners.find(epg_name);
+	const t_channel_id before = known != xmltv_owners.end() ? known->second : 0;
+	t_channel_id owner = 0;
+	std::vector<CZapitChannel *> sharing;
+
+	/* The whole ID: "ntv" is not the channel of "ntv-mir". Compared before the
+	   map is taken apart, as this runs for each channel and each ID of a guide. */
+	const std::string start = "#" + epg_name + "=";
+
+	CBouquetManager::ChannelIterator cit = g_bouquetManager->tvChannelsBegin();
 	for (int m = CZapitClient::MODE_TV; m < CZapitClient::MODE_ALL; m++)
 	{
 		if (m == CZapitClient::MODE_RADIO)
@@ -697,35 +712,56 @@ t_channel_id getepgid(std::string epg_name)
 		for (; g_bouquetManager->rebuilding() || !(cit.EndOfChannels()); cit++)
 		{
 			if(g_bouquetManager->rebuilding())
-				break;
+			{
+				whole = false;
+				return 0;
+			}
 
-			// the whole ID: "ntv" is not the channel of "ntv-mir"
+			const std::string map = (*cit)->getEPGmap();
+			if (map.compare(0, start.size(), start) != 0 || map.rfind('=') != start.size() - 1)
+				continue;
 			t_channel_id mapped = 0;
-			if (xmltvID(*cit, mapped) != epg_name || mapped == 0)
+			sscanf(map.c_str() + start.size(), "%" SCNx64, &mapped);
+			if (mapped == 0)
 				continue;
 
-			if (epgid == 0)
-			{
-				// the owner so far, else this first channel becomes it
-				XMLTVOwner &owner = ownerOf(epg_name, mapped);
-				owner.read = true;
-				epgid = owner.id;
-			}
-			linkToOwner(*cit, epgid);
+			// the owner so far, else the first channel
+			if (owner == 0 || mapped == before)
+				owner = mapped;
+			sharing.push_back(*cit);
 		}
 	}
+	if (owner == 0)
+		return 0;
 
-	return epgid;
+	xmltv_owners[epg_name] = owner;
+	for (size_t i = 0; i < sharing.size(); i++)
+	{
+		// a new owner may still point to the one before
+		if (!linkToOwner(sharing[i], owner))
+			sharing[i]->unshareEPG();
+	}
+	return owner;
 }
 
-/* After the channels were read in: those that share an XMLTV ID are pointed to
-   the first of them, where its events are or will be. Not left to the reading
-   of the guide: the events can be there without it, from before a reload or
-   from the EPG saved on the box. Until a guide with the ID was read, a channel
-   that takes its EPG from another one (epgid=, epgmap.xml) keeps that. */
+/* After the channels were read in anew: those that share an XMLTV ID are
+   pointed to the events read already, which else came back only with the next
+   reading of the guide. An owner that carries another ID now is forgotten, as
+   the events of two IDs would come under one channel else. One that is not in
+   the list stays, its events are all there is until the next reading of the
+   guide, which finds a new owner.
+   An ID no guide was read for has no owner yet. The first channel will be it,
+   and the EPG saved on the box has the events there: the others are pointed to
+   it, but for those that take their EPG from another channel (epgid=,
+   epgmap.xml). */
 void relinkXMLTVChannels()
 {
 	CServiceManager::ChannelGuard guard;
+
+	std::map<t_channel_id, std::string> ids;
+	std::map<std::string, t_channel_id> firsts;
+	std::vector<std::pair<CZapitChannel *, std::string> > channels;
+
 	CBouquetManager::ChannelIterator cit = g_bouquetManager->tvChannelsBegin();
 	for (int m = CZapitClient::MODE_TV; m < CZapitClient::MODE_ALL; m++)
 	{
@@ -736,12 +772,45 @@ void relinkXMLTVChannels()
 		{
 			t_channel_id mapped = 0;
 			const std::string id = xmltvID(*cit, mapped);
-			if (id.empty() || mapped == 0)
+			if (id.empty())
+			{
+				(*cit)->unshareEPG();
 				continue;
-			const XMLTVOwner &owner = ownerOf(id, mapped);
-			if (owner.read || (*cit)->getEpgID() == (*cit)->getChannelID())
-				linkToOwner(*cit, owner.id);
+			}
+			ids[mapped] = id;
+			if (mapped != 0)
+				firsts.insert(std::make_pair(id, mapped));
+			channels.push_back(std::make_pair(*cit, id));
 		}
+	}
+
+	std::map<std::string, t_channel_id>::iterator owner = xmltv_owners.begin();
+	while (owner != xmltv_owners.end())
+	{
+		const std::map<t_channel_id, std::string>::const_iterator id = ids.find(owner->second);
+		if (id != ids.end() && id->second != owner->first)
+			xmltv_owners.erase(owner++);
+		else
+			++owner;
+	}
+
+	for (size_t i = 0; i < channels.size(); i++)
+	{
+		CZapitChannel *channel = channels[i].first;
+		owner = xmltv_owners.find(channels[i].second);
+		/* not every channel is made anew: one that stayed may still point to
+		   the owner of the ID it had, or to one forgotten while it was in no
+		   bouquet */
+		if (owner != xmltv_owners.end())
+		{
+			if (!linkToOwner(channel, owner->second))
+				channel->unshareEPG();
+			continue;
+		}
+		channel->unshareEPG();
+		const std::map<std::string, t_channel_id>::const_iterator first = firsts.find(channels[i].second);
+		if (first != firsts.end() && channel->getEpgID() == channel->getChannelID())
+			linkToOwner(channel, first->second);
 	}
 }
 
@@ -843,21 +912,23 @@ void *insertEventsfromXMLTV(void * data)
 	int64_t now = time_monotonic_ms();
 
 	/* A source that cannot be fetched, unpacked or parsed is discarded, the
-	   events read before stay. It is tried once more after five minutes (the
-	   first read comes at boot, when the network may not be up yet), and then
-	   only with the next hourly read (EVT_RELOAD_XMLTV). */
-	static const unsigned int kRetryWait = 5 * 60;
+	   events read before stay. What could not be fetched is asked for again
+	   soon: the first read comes at boot, when the network may not be up yet.
+	   A guide that came broken, a file of the box that cannot be read, or a
+	   guide given up half read because the channels were being read in anew,
+	   which a channel scan can take long over, is tried once more after five
+	   minutes. After that it waits for the next hourly read
+	   (EVT_RELOAD_XMLTV). */
+	static const unsigned int kFetchWaits[] = { 30, 60, 120 };
+	static const unsigned int kBrokenWait = 5 * 60;
+	size_t unfetched = 0;
+	bool broken = false;
 	bool ok = false;
-	bool refused = false;
 
-	for (int i = 0; i < 2 && !ok; i++)
+	while (true)
 	{
-		if (i > 0)
-		{
-			debug(DEBUG_ERROR, "Guide %s discarded, trying again in %u s", url.c_str(), kRetryWait);
-			sleep(kRetryWait);
-			now = time_monotonic_ms();
-		}
+		bool fetched = true;
+		bool refused = false;
 
 		/* A source a channel list names is never read as a path of the box: it
 		   is only fetched, and downloadListedUrl takes http and https only. */
@@ -870,18 +941,33 @@ void *insertEventsfromXMLTV(void * data)
 			/* A guide for many channels is tens of megabytes, and downloadUrl's
 			   minute for the whole transfer ended it half way on a slow line:
 			   it gets a quarter of an hour. */
-			const bool fetched = listed ? ::downloadListedUrl(url, tmp_name, AGENT, 15 * 60, &refused, DOWNLOAD_LIMIT_GUIDE)
-						    : ::downloadUrl(url, tmp_name, AGENT, 15 * 60, DOWNLOAD_LIMIT_GUIDE);
-			// a fetch the rules refused is refused again, any other failure may pass
-			if (refused)
-				break;
+			fetched = listed ? ::downloadListedUrl(url, tmp_name, AGENT, 15 * 60, &refused, DOWNLOAD_LIMIT_GUIDE)
+					 : ::downloadUrl(url, tmp_name, AGENT, 15 * 60, DOWNLOAD_LIMIT_GUIDE);
 			ok = fetched && readEventsFromXMLTV(tmp_name, ev_count, true);
 		}
+		// a fetch the rules refused is refused again, any other failure may pass
+		if (ok || refused)
+			break;
+
+		unsigned int wait;
+		if (!fetched && unfetched < sizeof(kFetchWaits) / sizeof(kFetchWaits[0]))
+			wait = kFetchWaits[unfetched++];
+		else if (fetched && !broken)
+		{
+			wait = kBrokenWait;
+			broken = true;
+		}
+		else
+			break;
+		debug(DEBUG_ERROR, "Guide %s not read, trying again in %u s", url.c_str(), wait);
+		sleep(wait);
+		now = time_monotonic_ms();
+		ev_count = 0;
 	}
 
 	if (!ok)
 	{
-		debug(DEBUG_ERROR, "Guide %s discarded, next try with the hourly read", url.c_str());
+		debug(DEBUG_ERROR, "Guide %s not read, next try with the hourly read", url.c_str());
 		readerEnds(false);
 		return NULL;
 	}

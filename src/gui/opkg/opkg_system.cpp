@@ -22,12 +22,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
 #include <glob.h>
 #include <limits.h>
 #include <net/if.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace opkgsystem
@@ -46,15 +48,29 @@ const char * const kRoots[] =
 	"base-files", "base-passwd", "busybox", "netbase",
 	"systemd", "sysvinit", "initscripts", "modutils-initscripts", "udev", "eudev", "run-postinsts",
 	"kernel", "kernel-devicetree",
+	// loads the drivers for picture and tuners on some boxes; no driver depends on it, and it takes
+	// their names off the list the init system reads
+	"tuxbox-dvb-force-load",
 	// the program itself
 	"neutrino", "neutrino-mp", "virtual/neutrino",
-	// fetching a package: opkg, its feeds and the network over a cable
-	"opkg", "tuxbox-feed-config", "distro-feed-configs", "ifupdown", "init-ifupdown", "busybox-udhcpc"
+	// fetching a package: opkg, its feeds, the certificates for a feed with https, which the library that
+	// asks for them only recommends, and the network over a cable
+	"opkg", "tuxbox-feed-config", "distro-feed-configs", "ca-certificates",
+	"ifupdown", "init-ifupdown", "busybox-udhcpc"
 };
 
 /* The boot package group recommends the drivers of the box, as a kernel need
    not have each of them as a module, and a driver can recommend its firmware. */
 const char kBootGroup[] = "packagegroup-core-boot";
+
+/* Depends on what an image lists for installation. It has one file, the list
+   of the packages that left the image, and is a package group all the same. */
+const char kImageGroup[] = "tuxbox-image-content";
+
+bool isGroup(const Package &package)
+{
+	return package.no_files || package.name == kImageGroup;
+}
 
 bool startsWith(const std::string &name, const std::string &start)
 {
@@ -195,10 +211,23 @@ bool readStatus(const std::string &text, std::vector<Package> &installed)
 			package.auto_installed = value == "yes";
 		else if (field == "Essential")
 			package.essential = value == "yes";
+		else if (field == "Installed-Size")
+			package.installed_size = strtoul(value.c_str(), NULL, 10);
 	}
 	if (open)
 		complete = addRecord(package, status, installed) && complete;
 	return complete && !installed.empty();
+}
+
+void readFileLists(const std::string &info, std::vector<Package> &installed)
+{
+	for (size_t i = 0; i < installed.size(); i++)
+	{
+		struct stat list;
+		installed[i].no_files = installed[i].installed_size == 0
+			&& stat((info + "/" + installed[i].name + ".list").c_str(), &list) == 0
+			&& list.st_size == 0;
+	}
 }
 
 std::vector<std::string> readWireless(const std::string &net)
@@ -340,13 +369,74 @@ bool System::needs(const std::string &name) const
 
 std::vector<std::string> System::takenAlong(const std::vector<std::string> &removed) const
 {
+	const std::vector<std::string> all = unneededAfter(removed);
+	std::vector<std::string> ret;
+	for (size_t i = 0; i < all.size(); i++)
+		if (needs(all[i]))
+			ret.push_back(all[i]);
+	return ret;
+}
+
+std::vector<std::string> System::unneededAfter(const std::vector<std::string> &removed) const
+{
 	const std::vector<bool> now = gone(removed, !hasUnneeded());
 	std::vector<std::string> ret;
 	for (size_t i = 0; i < pkgs.size(); i++)
-		if (needed[i] && now[i]
-			&& std::find(removed.begin(), removed.end(), pkgs[i].name) == removed.end())
+		if (now[i] && std::find(removed.begin(), removed.end(), pkgs[i].name) == removed.end())
 			ret.push_back(pkgs[i].name);
+	std::sort(ret.begin(), ret.end());
 	return ret;
+}
+
+std::vector<std::string> System::neededLost(const std::vector<std::string> &removed) const
+{
+	std::vector<std::string> ret = takenAlong(removed);
+	for (size_t i = 0; i < removed.size(); i++)
+		if (needs(removed[i]))
+			ret.push_back(removed[i]);
+	std::sort(ret.begin(), ret.end());
+	return ret;
+}
+
+std::vector<std::string> System::takeOutGroups(std::vector<std::string> &needing) const
+{
+	std::vector<std::string> groups, others;
+	std::vector<bool> seen(pkgs.size(), false);
+	std::vector<size_t> open;
+	for (size_t n = 0; n < needing.size(); n++)
+	{
+		size_t i = 0;
+		while (i < pkgs.size() && (pkgs[i].name != needing[n] || !isGroup(pkgs[i])))
+			i++;
+		(i < pkgs.size() ? groups : others).push_back(needing[n]);
+		if (i < pkgs.size())
+			open.push_back(i);
+	}
+
+	/* from the groups to what needs them, through further groups */
+	std::vector<std::vector<size_t> > users(pkgs.size());
+	for (size_t i = 0; i < pkgs.size(); i++)
+	{
+		if (pkgs[i].half_installed)
+			continue;
+		const std::vector<size_t> needs = find(pkgs[i].depends, i);
+		for (size_t n = 0; n < needs.size(); n++)
+			users[needs[n]].push_back(i);
+	}
+	while (!open.empty())
+	{
+		const size_t i = open.back();
+		open.pop_back();
+		if (seen[i])
+			continue;
+		seen[i] = true;
+		if (isGroup(pkgs[i]))
+			open.insert(open.end(), users[i].begin(), users[i].end());
+		else if (std::find(others.begin(), others.end(), pkgs[i].name) == others.end())
+			others.push_back(pkgs[i].name);
+	}
+	needing.swap(others);
+	return groups;
 }
 
 bool System::hasUnneeded() const

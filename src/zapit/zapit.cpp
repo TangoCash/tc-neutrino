@@ -847,6 +847,16 @@ bool CZapit::ParsePatPmt(CZapitChannel * channel)
 	return true;
 }
 
+/* Have the next TuneChannel() tune the frontend again. Not where a running
+ * recording or a stream holds it and it has its signal: that one is on this
+ * transponder already, and tuning it again would cut a gap into it. Without a
+ * signal nothing is read that a tune could cut, and one may bring it back. */
+static void tuneAgain(CFrontend * frontend)
+{
+	if (!frontend->Locked() || !frontend->getStatus())
+		frontend->tuned = false;
+}
+
 bool CZapit::ZapIt(const t_channel_id channel_id, bool forupdate, bool startplayback)
 {
 	bool transponder_change = false;
@@ -972,7 +982,7 @@ bool CZapit::ZapIt(const t_channel_id channel_id, bool forupdate, bool startplay
 		/* EN50494 sect.8 specifies an elaborated way of calculating the delay, but I'm
 		 * pretty sure rand() is not much worse :-) */
 		usleep(rand_us);
-		live_fe->tuned = false;
+		tuneAgain(live_fe);
 		retry--;
 		goto again;
 	}
@@ -999,7 +1009,7 @@ bool CZapit::ZapIt(const t_channel_id channel_id, bool forupdate, bool startplay
 		int rand_us = (rand() * 1000000LL / RAND_MAX);
 		printf("[zapit] %s:2 SCR retry tuning %d after %dms\n", __func__, retry, rand_us / 1000);
 		usleep(rand_us);
-		live_fe->tuned = false;
+		tuneAgain(live_fe);
 		retry--;
 		goto again;
 	}
@@ -1228,10 +1238,14 @@ bool CZapit::StartPip(const t_channel_id channel_id, int pip)
 	newchannel->setPipDemux(pdnum);
 #endif
 
-	if (!need_lock && !SAME_TRANSPONDER(newchannel->getChannelID(), live_channel_id))
+	/* The tuner may be taken from the live channel here: the id tells the unlock
+	   to zap again. A web channel has no tuner that could be taken. */
+	if (!need_lock && !IS_WEBCHAN(live_channel_id) && !SAME_TRANSPONDER(newchannel->getChannelID(), live_channel_id))
 		SetCurrentChannelID(newchannel->getChannelID());
 
-	bool parsed = TuneChannel(frontend, newchannel, transponder_change) && ParsePatPmt(newchannel);
+	/* a radio channel has no picture for PiP */
+	bool parsed = TuneChannel(frontend, newchannel, transponder_change) && ParsePatPmt(newchannel)
+		&& newchannel->getVideoPid();
 #if defined(DYNAMIC_DEMUX) && !HAVE_CST_HARDWARE
 	newchannel->setRecordDemux(recdemux);
 #endif
@@ -1265,6 +1279,7 @@ bool CZapit::StartPip(const t_channel_id channel_id, int pip)
 	pipVideoDecoder[pip]->SetStreamType((VIDEO_FORMAT) newchannel->type);
 	pipVideoDemux[pip]->pesFilter(newchannel->getVideoPid());
 
+	CNeutrinoApp::getInstance()->placePip(CNeutrinoApp::getInstance()->getMode(), pip);
 	pipVideoDecoder[pip]->Start(0, newchannel->getPcrPid(), newchannel->getVideoPid());
 	pipVideoDemux[pip]->Start();
 	pip_channel_id[pip] = channel_id;
@@ -1293,7 +1308,7 @@ bool CZapit::StartPip(const t_channel_id channel_id, int pip)
 	pipVideoDecoder[pip]->Start(0, newchannel->getPcrPid(), newchannel->getVideoPid());
 	pip_channel_id[pip] = newchannel->getChannelID();
 
-	pipVideoDecoder[pip]->Pig(CNeutrinoApp::getInstance()->pip_recalc_pos_x(g_settings.pip_x), CNeutrinoApp::getInstance()->pip_recalc_pos_y(g_settings.pip_y), g_settings.pip_width, g_settings.pip_height, g_settings.screen_width, g_settings.screen_height);
+	CNeutrinoApp::getInstance()->placePip(CNeutrinoApp::getInstance()->getMode(), pip);
 	pipVideoDecoder[pip]->ShowPig(1);
 
 	if (newchannel->getAudioChannel())
@@ -1322,15 +1337,6 @@ bool CZapit::StartPip(const t_channel_id channel_id, int pip)
 	return true;
 }
 #endif
-
-/* Have the next TuneChannel() tune the recording's tuner again. Not where a
- * running recording holds it: that one is on this transponder already, and
- * tuning it again would cut a gap into it. */
-static void retuneForRecord(CFrontend * frontend)
-{
-	if (!frontend->Locked())
-		frontend->tuned = false;
-}
 
 #ifdef DYNAMIC_DEMUX
 void CZapit::releaseEpgDemux()
@@ -1370,7 +1376,7 @@ bool CZapit::ZapForRecord(const t_channel_id channel_id)
 		if (retry < 1)
 			return false;
 		printf("[zapit] %s:1 unicable retry tuning %d\n", __func__, retry);
-		retuneForRecord(frontend);
+		tuneAgain(frontend);
 		retry--;
 		goto again;
 	}
@@ -1384,7 +1390,7 @@ bool CZapit::ZapForRecord(const t_channel_id channel_id)
 		if (retry < 1)
 			return false;
 		printf("[zapit] %s:2 unicable retry tuning %d\n", __func__, retry);
-		retuneForRecord(frontend);
+		tuneAgain(frontend);
 		retry--;
 		goto again;
 	}
@@ -2212,7 +2218,7 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 				printf("[zapit] tune to terr %s freq %d bw %d fec %d\n", name, TP.feparams.frequency, TP.feparams.bandwidth, TP.feparams.modulation);
 			} else {
 				WARN("Unknown type %d", TP.feparams.delsys);
-				return false;
+				break;
 			}
 
 			live_fe->tuneFrequency(&TP.feparams, true);
@@ -2540,12 +2546,17 @@ bool CZapit::ParseCommand(CBasicMessage::Header &rmsg, int connfd)
 
 #if ENABLE_PIP
 	case CZapitMessages::CMD_STOP_PIP:
-		for (unsigned i=0; i < (unsigned int) g_info.hw_caps->pip_devs; i++)
+	{
+		CZapitMessages::commandZaptoServiceID msg;
+		CBasicServer::receive_data(connfd, &msg, sizeof(msg));
+		for (int i = 0; i < g_info.hw_caps->pip_devs; i++)
 		{
-			StopPip(i);
+			if (msg.pip_dev < 0 || msg.pip_dev == i)
+				StopPip(i);
 		}
 		SendCmdReady(connfd);
 		break;
+	}
 #endif
 
 	case CZapitMessages::CMD_SB_LOCK_PLAYBACK:

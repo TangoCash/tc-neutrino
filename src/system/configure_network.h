@@ -36,17 +36,18 @@ class CNetworkConfig
 	std::string orig_hostname;
 	bool        orig_inet_static;
 	std::string orig_ifname;
-	std::string orig_ssid;
-	std::string orig_key;
 
 	void copy_to_orig(void);
 	void init_vars(void);
-	void readWpaConfig();
-	void saveWpaConfig();
+	/* after a start: what the network has assigned */
+	void readAssigned(void);
 
 	/* implemented once per backend, see configure_network_*.cpp */
 	void backendRead(void);
-	void backendCommit(bool modified, bool nameserver_changed);
+	/* false when nothing is there yet to start the interface with */
+	bool backendHasSetup(void);
+	bool backendCommit(bool modified, bool nameserver_changed, bool start);
+	void waitForAddress(void);
 
  public:
 	bool        automatic_start;
@@ -58,8 +59,6 @@ class CNetworkConfig
 	std::string hostname;
 	std::string mac_addr;
 	std::string ifname;
-	std::string ssid;
-	std::string key;
 	bool        inet_static;
 	bool	    wireless;
 
@@ -70,7 +69,9 @@ class CNetworkConfig
 	bool modified_from_orig(void);
 
 	void readConfig(std::string iname);
-	void commitConfig(void);
+	/* writes what has changed, and with start also what the interface needs
+	 * to be started. false when the settings could not be written */
+	bool commitConfig(bool start = false);
 
 	void startNetwork(void);
 	void stopNetwork(void);
@@ -80,8 +81,8 @@ class CNetworkConfig
 	 * network belongs to that system and is not set up from here */
 	static bool systemManaged(void);
 	/* false when the settings of the interface are not ours to change:
-	 * the system manages the network, no backend is running, or it is a
-	 * wireless interface the backend leaves to the wireless daemon */
+	 * the system manages the network, or the backend has a reason of its
+	 * own, which stands where it implements this */
 	bool canConfigure(void);
 	/* the backend knows an interface that is configured but not started at boot */
 	bool hasAutomaticStart(void);
@@ -89,9 +90,6 @@ class CNetworkConfig
 	static bool validHostname(const std::string &name);
 	static bool validAddress(const std::string &address);
 	static bool validInterface(const std::string &name);
-	static bool validSsid(const std::string &ssid);
-	// empty is an open network
-	static bool validKey(const std::string &key);
 };
 
 class CNetAdapter

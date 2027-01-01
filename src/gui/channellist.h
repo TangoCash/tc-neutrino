@@ -86,6 +86,9 @@ private:
 	// channelsChanged as a move found it, given back when the move is cancelled
 	bool			changedBeforeMove;
 	bool			liveBouquet;
+	/* The zap history and the current transponder: built for one view, beside
+	   the lists of channelsInit. Read and changed under the channel lock. */
+	static std::vector<CChannelList *> live_lists;
 
 	unsigned int		tuned;
 	t_channel_id		selected_chid;
@@ -106,6 +109,7 @@ private:
 	ZapitChannelList	*chanlist;
 	CBouquet		*bouquet;
 	CZapProtection* 	zapProtection;
+	static void unlockBouquet(const CZapitBouquet *bouquet, const t_channel_id channel_id, const time_t when);
 	CComponentsDetailsLine 	*dline;
 
 	int			full_width;
@@ -262,7 +266,9 @@ public:
 	CLastChannel & getLastChannels() { return lastChList; }
 	bool showEmptyError();
 	int getSelected() { return selected; }
-	void setLiveBouquet(bool state = true) { liveBouquet = state; };
+	void setLiveBouquet();
+	// empties the lists built for one view, for a caller with the channel lock
+	static void clearLiveLists();
 	CZapitChannel* getPrevNextChannel(int key, unsigned int &sl);
 	//friend class CZapitChannel;
 	enum
@@ -276,6 +282,11 @@ public:
 	size_t Size() { return (*chanlist).size(); }
 	ZapitChannelList &getChannels() { return channels; };
 	bool checkLockStatus(neutrino_msg_data_t data, bool pip = false);
+	/* For a channel shown beside the live one, which gets no lock status:
+	   the programme on air there if its age rating asks for the PIN, else 0,
+	   and whether the channel asks at all, by its lock or by that rating. */
+	static t_event_id lockedProgramme(CZapitChannel *channel);
+	static bool pipNeedsPin(CZapitChannel *channel);
 	CComponentsHeader* getHeaderObject();
 	void ResetModules();
 };

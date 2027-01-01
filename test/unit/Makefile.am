@@ -170,6 +170,7 @@ coreapi_tests_SOURCES = \
 	lib/sectionsdclient/test_channelevent.cpp \
 	coreapi/test_channelsource.cpp \
 	zapit/test_zapitchannel_copy.cpp \
+	zapit/test_zapitchannel_epg.cpp \
 	zapit/test_zapitchannel_pmt.cpp \
 	coreapi/test_channelstreams.cpp \
 	zapit/test_bouquetname.cpp \
@@ -196,13 +197,16 @@ coreapi_tests_SOURCES = \
 	system/test_tostring.cpp \
 	system/test_shellword.cpp \
 	system/test_proxyaddress.cpp \
+	system/test_urlforlog.cpp \
 	system/test_stopsignal.cpp \
 	system/test_recordname.cpp \
+	system/test_m3u.cpp \
 	driver/test_audioplay.cpp \
 	driver/test_postmsg.cpp \
 	driver/test_eventframe.cpp \
 	driver/test_tsaudiotype.cpp \
 	driver/test_eventaccept.cpp \
+	driver/test_pinrules.cpp \
 	driver/test_streamformat.cpp \
 	driver/test_recordtuner.cpp \
 	driver/test_keyrepeat.cpp \
@@ -275,6 +279,8 @@ coreapi_tests_SOURCES = \
 	support/test_httpclient.cpp \
 	coreapi/test_httpstatus.cpp \
 	httpd/test_httpjson.cpp \
+	eitd/test_xmltvtime.cpp \
+	scriptapi/test_scriptcurl.cpp \
 	httpd/test_router.cpp \
 	httpd/test_toolflag.cpp \
 	httpd/test_serverbridge.cpp \
@@ -374,6 +380,8 @@ coreapi_tests_SOURCES = \
 # along with a package, opkg_categories.o, which sorts its packages into
 # categories and searches them, and opkg_system.o, which knows those a box can
 # not do without.
+# script_curl.o is the download the Lua and the Python binding both make. It
+# reads the proxy out of the settings struct that test_postmsg.cpp defines.
 # helpers.o carries the spawn helper the shipped program uses, so the case that
 # pins what it does with an ampersand drives that object and not a copy. debug.o,
 # the json archive and the network library are what it needs besides;
@@ -385,7 +393,8 @@ coreapi_tests_SOURCES = \
 # built beside it rather than found on the system.
 # The crypto library is named here rather than left to the environment: this suite
 # is linked by hand, so the derivation and the constant time comparison would
-# otherwise be undefined symbols at the end of the line.
+# otherwise be undefined symbols at the end of the line. The TLS library beside
+# it answers for the encrypted stations test_audioplay.cpp sets up.
 # The xml library is named because the compatibility layer escapes a value with
 # the tree's own converter, and that converter shares an object with the parser.
 # fbc.o is how the slots of an FBC tuner are read from and written to the
@@ -411,6 +420,7 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/system/httptool.o \
 	$(top_builddir)/src/system/remotetimer.o \
 	$(top_builddir)/src/system/recordname.o \
+	$(top_builddir)/src/system/m3u.o \
 	$(top_builddir)/src/gui/widget/yaft/reap.o \
 	$(top_builddir)/src/gui/components/cc_picture_size.o \
 	$(top_builddir)/src/gui/opkg/opkg_deps.o \
@@ -420,6 +430,8 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/gui/opkg/opkg_system.o \
 	$(top_builddir)/src/eitd/edvbstring.o \
 	$(top_builddir)/src/eitd/SIutils.o \
+	$(top_builddir)/src/eitd/xmltvtime.o \
+	$(top_builddir)/src/scriptapi/script_curl.o \
 	$(top_builddir)/src/timerd/timerwake.o \
 	$(top_builddir)/src/timerd/timerclock.o \
 	$(top_builddir)/src/timerd/timerepg.o \
@@ -431,6 +443,7 @@ coreapi_tests_LDADD = \
 	$(top_builddir)/src/zapit/ca_pids.o \
 	$(top_builddir)/src/zapit/client/libzapitclient.a \
 	$(top_builddir)/src/driver/audioplay.o \
+	$(top_builddir)/src/driver/pinrules.o \
 	$(top_builddir)/src/driver/audiofile.o \
 	$(top_builddir)/src/driver/audiometadata.o \
 	$(top_builddir)/src/driver/netfile.o \
@@ -454,6 +467,7 @@ coreapi_tests_LDADD = \
 	-lcurl \
 	@MHD_LIBS@ \
 	$(PUGIXML_LIBS) \
+	-lssl \
 	-lcrypto \
 	@PNG_LIBS@ \
 	@TEST_GIF_LIBS@ \
@@ -493,7 +507,7 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/nof
 	scan/check-hook.sh scan/check-fieldtypes.sh \
 	scan/check-hardware.sh scan/pastes.awk scan/fixtures/pastes scan/check-cecmodes.sh scan/check-denominator.sh \
 	scan/check-sections.sh scan/check-color-defaults.sh scan/check-callback-boundary.sh scan/check-legacy-mount.sh \
-	scan/check-legacybridge-order.sh scan/check-legacy-levels.sh \
+	scan/check-legacy-levels.sh \
 	scan/check-server-credentials.sh scan/check-legacy-bodygate.sh \
 	scan/check-channellist-invalidation.sh \
 	scan/check-lock-counts-rebuilt.sh \
@@ -558,8 +572,10 @@ EXTRA_DIST = support/catch.hpp support/fakes.h support/fetchserver.h support/nof
 	scan/fixtures/unbusy-menu-exec-oneline.cpp scan/fixtures/busy-menu-exec-oneline.cpp \
 	scan/fixtures/unbusy-menu-exec-dot.cpp scan/fixtures/unbusy-menu-exec-bare.cpp \
 	scan/fixtures/unbusy-menu-exec-space.cpp \
+	scan/check-pip-lock.sh \
 	scan/check-signal-share.sh \
 	scan/check-stop-signal.sh \
+	scan/check-start-messages.sh \
 	scan/check-timerd-clock.sh \
 	scan/strip-comments.awk scan/blank-if0.awk scan/bounds.awk scan/pairs.awk scan/fields.awk \
 	scan/keyvals.awk scan/choices.awk scan/enums.awk scan/labels.awk \
@@ -713,7 +729,6 @@ SCAN_CHECKS = \
 	scan-wiring-fixtures \
 	scan-hook \
 	scan-legacy-mount \
-	scan-legacybridge-order \
 	scan-legacy-levels \
 	scan-server-credentials \
 	scan-legacy-bodygate \
@@ -806,9 +821,6 @@ scan-hook:
 
 scan-legacy-mount:
 	@$(SHELL) $(srcdir)/scan/check-legacy-mount.sh $(top_srcdir)/src/neutrino.cpp
-
-scan-legacybridge-order:
-	@$(SHELL) $(srcdir)/scan/check-legacybridge-order.sh $(top_srcdir)/src/httpd/compat/legacybridge.cpp
 
 scan-legacy-levels:
 	@$(SHELL) $(srcdir)/scan/check-legacy-levels.sh $(top_srcdir)/src/httpd/compat/controlapi.cpp $(top_srcdir)/src/httpd/compat/levels.cpp
@@ -976,6 +988,7 @@ scan-locale-hint-breaks:
 		echo "check-locale-hint-breaks.sh names $$got of the $$want menu.hint_bad_ lines and $$other others in locale-hint-breaks.locale and ends with $$rc; all of them, no other and 1 are due" >&2; exit 1; }
 
 scan-lua-row-icon:
+	@$(SHELL) $(srcdir)/scan/check-pip-lock.sh $(top_srcdir)
 	@$(SHELL) $(srcdir)/scan/check-lua-row-icon.sh $(top_srcdir)
 
 scan-lua-thread-integers:
@@ -1002,6 +1015,7 @@ scan-locale-work:
 scan-button-label-defaults:
 	@$(SHELL) $(srcdir)/scan/check-signal-share.sh $(top_srcdir)
 	@$(SHELL) $(srcdir)/scan/check-stop-signal.sh $(top_srcdir)
+	@$(SHELL) $(srcdir)/scan/check-start-messages.sh $(top_srcdir)
 	@$(SHELL) $(srcdir)/scan/check-timerd-clock.sh $(top_srcdir)
 	@$(SHELL) $(srcdir)/scan/check-button-label-defaults.sh $(top_srcdir)
 

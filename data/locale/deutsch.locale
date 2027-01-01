@@ -220,6 +220,30 @@ auto_update_check_off deaktiviert
 auto_update_check_on_start_only nur bei Start
 auto_update_check_weekly wöchentlich
 blank_screen Blanker Bildschirm
+bluetooth.auth_failed Kopplung fehlgeschlagen.\nDer Code war falsch oder das Gerät hat abgelehnt.
+bluetooth.confirm_code Zeigt das Gerät diesen Code?
+bluetooth.connected verbunden
+bluetooth.connecting Verbindung wird hergestellt ...
+bluetooth.failed Das Gerät antwortet nicht.\nBitte in den Kopplungsmodus versetzen und erneut versuchen.
+bluetooth.gone Das Gerät wird nicht mehr gefunden.\nBitte erneut suchen.
+bluetooth.kind_audio Audio
+bluetooth.kind_gamepad Gamepad
+bluetooth.kind_input Eingabegerät
+bluetooth.kind_keyboard Tastatur
+bluetooth.kind_mouse Maus
+bluetooth.no_profile Das Gerät ist gekoppelt, kann von dieser Box aber nicht verwendet werden.
+bluetooth.none_found Keine Geräte gefunden
+bluetooth.paired gekoppelt
+bluetooth.pairing Gerät wird gekoppelt ...
+bluetooth.pin PIN des Geräts
+bluetooth.power Bluetooth ein/aus
+bluetooth.power_failed Bluetooth konnte nicht umgeschaltet werden.
+bluetooth.remove Gerät entfernen
+bluetooth.remove_ask Dieses Gerät und seine Kopplung entfernen?
+bluetooth.scan Geräte suchen
+bluetooth.scan_wait Bluetooth-Geräte werden gesucht ...
+bluetooth.type_code Diesen Code am Gerät eingeben und mit Enter bestätigen:
+bluetooth.unavailable Bluetooth ist nicht verfügbar.
 bookmarkmanager.delete Löschen
 bookmarkmanager.name Bookmarks
 bookmarkmanager.rename Umbenennen
@@ -858,6 +882,7 @@ flashupdate.savesuccess Das Image wurde erfolgreich unter dem\nDateinamen %s ges
 flashupdate.selectimage Verfügbare Images und Updates
 flashupdate.settings Update-Einstellungen
 flashupdate.start_ofgwrite Starte ofgwrite ...
+flashupdate.start_partition_failed Partition %d ist geschrieben, aber die Startpartition ließ sich nicht umstellen.\nDie Box startet weiter wie bisher.
 flashupdate.start_selected_partition Starte ausgewählte Partition?
 flashupdate.titlereadflash Flash auslesen
 flashupdate.titlewriteflash Flash schreiben
@@ -1416,6 +1441,12 @@ menu.hint_backlight Konfigurieren Sie die Hintergrundbeleuchtung der Buttons
 menu.hint_backup Sichern von Konfigurationen und Kanallisten
 menu.hint_bedit Bearbeiten Ihrer Favoriten und der Bouquets
 menu.hint_blank_screen Schaltet den VideoDecoder bis zum nächsten Event (Tastendruck, Timer o.ä.) ab
+menu.hint_bluetooth_connect Dieses Gerät verbinden
+menu.hint_bluetooth_disconnect Dieses Gerät trennen
+menu.hint_bluetooth_no_audio Diese Box kann über Bluetooth keinen Ton ausgeben, ihr fehlt der Audio-Dienst dafür
+menu.hint_bluetooth_pair Dieses Gerät koppeln und verbinden
+menu.hint_bluetooth_power Den Bluetooth-Adapter ein- oder ausschalten
+menu.hint_bluetooth_scan Nach Geräten suchen, die im Kopplungsmodus sind
 menu.hint_buildinfo Informationen über Compiler, Compilerflags, Kernel
 menu.hint_ca_init Konfiguration der CA-Systemhardware, CA-Modul und Kartenschächte
 menu.hint_cache_txt Startet das Zwischenspeichern des Videotextes nach einem Kanalwechsel
@@ -1680,7 +1711,9 @@ menu.hint_moviebrowser_setup Auswahl- und Anzeigeoptionen einstellen.
 menu.hint_movieplayer_bisection_jump Startwert für den bisektionalen Modus, um mit Seite hoch/runter vor- bzw. zurückzuspringen
 menu.hint_movieplayer_display_playtime Zeigt während der Wiedergabe die Spielzeit anstatt des Filmtitels im VFD
 menu.hint_movieplayer_plugin Wählen Sie ein Plugin, das mit einer Schnellstart-Taste im Movieplayer-Modus gestartet wird
+menu.hint_movieplayer_spectrum Zeigt bei WebRadio und bei Audiodateien im Movieplayer den Klang als Balken, von tief bis hoch. Während einer Datei eingeschaltet, erscheinen sie meist erst beim nächsten Titel
 menu.hint_movieplayer_timeosd_while_searching Zeigt während des Spulens die aktuelle Spielzeit kurz auf dem OSD an
+menu.hint_net_bluetooth Lautsprecher, Kopfhörer, Tastaturen, Mäuse und Gamepads koppeln und verbinden
 menu.hint_net_broadcast Ändern Sie die Broadcast-Adresse.\nWenn Sie unsicher sind, verwenden Sie zuletzt .255
 menu.hint_net_dhcp Verwenden Sie einen DHCP-Server für die automatische Vergabe einer IP-Adresse im Netzwerk
 menu.hint_net_djmount Mountet UPnP-Geräte als Dateisystem unter /media/00upnp
@@ -1705,7 +1738,6 @@ menu.hint_net_ntpatboot Aktiviert die Zeitsynchronisierung via NTP beim Hochfahr
 menu.hint_net_ntpenable Aktiviert die Zeitsynchronisierung via NTP.\nWenn das NTP nicht erfolgreich ist, verwenden Sie DVB
 menu.hint_net_ntprefresh Stellen Sie den Interval zur Zeitsynchronisation ein
 menu.hint_net_ntpserver Geben Sie den NTP-Server ein
-menu.hint_net_pass Geben Sie das Passwort ein (WPA-PSK)
 menu.hint_net_proxy Konfigurieren Sie einen Proxy-Server für den Zugriff auf das Internet
 menu.hint_net_proxypass Geben Sie Ihr Passwort für den Proxy-Server ein, wenn es erforderlich ist
 menu.hint_net_proxyserver Geben Sie den Namen des Proxy-Servers ein
@@ -1714,11 +1746,17 @@ menu.hint_net_services Konfigurieren Sie Netzwerk-Dienste wie Telnet, FTP und UP
 menu.hint_net_setupnow Weisen Sie die aktuellen Einstellungen zu oder übernehmen Sie geänderte Einstellungen
 menu.hint_net_setuponstartup Startet das Netzwerk automatisch beim Starten der Box
 menu.hint_net_show Zeigen Ihnen die aktuellen Netzwerkeinstellungen
-menu.hint_net_ssid Geben Sie die SSID des WLAN ein, mit dem Sie eine Verbindung herstellen möchten
 menu.hint_net_ssid_scan Nach verfügbaren WLAN-Netzwerken suchen
 menu.hint_net_telnet Aktiviert Telnet auf Ihrer Box
 menu.hint_net_test Testet die Netzwerkverbindung:\nPing auf Gateway, Name-Server und externe IP-Adressen
 menu.hint_net_ushare Freigabe verbundener Datenträger über UPnP
+menu.hint_net_wlan WLAN-Netzwerke suchen und verbinden
+menu.hint_net_wlan_connected Die Box ist mit diesem Netzwerk verbunden. OK trennt die Verbindung, Gelb vergisst das Netzwerk und sein Passwort
+menu.hint_net_wlan_disconnect Die WLAN-Verbindung trennen. Das Netzwerk und sein Passwort bleiben gespeichert
+menu.hint_net_wlan_hidden Mit einem WLAN verbinden, das seinen Namen nicht aussendet und deshalb nicht in der Liste steht. Name und Passwort geben Sie selbst ein
+menu.hint_net_wlan_known OK verbindet mit diesem gespeicherten Netzwerk, Gelb vergisst das Netzwerk und sein Passwort
+menu.hint_net_wlan_open OK verbindet mit diesem Netzwerk. Es ist offen: Es braucht kein Passwort und verschlüsselt nichts
+menu.hint_net_wlan_protected OK fragt nach dem Passwort und verbindet mit diesem Netzwerk
 menu.hint_net_xupnpd Freigabe von Live Channels über UPNP
 menu.hint_netfs_automount_write automount Einträge speichern und %s schreiben
 menu.hint_netfs_fstab_domount fstab Einträge einhängen
@@ -2426,6 +2464,7 @@ movieplayer.help_button_menu Hauptmenü öffnen
 movieplayer.help_button_pause Pause / Weiter
 movieplayer.help_button_stop Stopp
 movieplayer.plugin Movieplayer-Plugin
+movieplayer.spectrum Spektrumanzeige bei Ton ohne Bild
 movieplayer.starting Wiedergabe starten ...
 movieplayer.timeosd_while_searching Zeige Spielzeit während des Spulens
 movieplayer.titles Titel
@@ -2468,11 +2507,13 @@ netfs.menu_main_intro Konfiguration von fstab und auto.net
 netfs.pass Pass
 networkmenu.apply_settings Änderungen werden übernommen ...
 networkmenu.apply_settings_now Änderungen jetzt zuweisen?
+networkmenu.bluetooth Bluetooth
 networkmenu.broadcast Broadcast
 networkmenu.dhcp DHCP
 networkmenu.error_hostname Ungültiger Hostname!\nErlaubt sind Buchstaben, Ziffern, Bindestriche und Unterstriche.
 networkmenu.error_invalid_entry Ungültige Eingabe: %s
 networkmenu.error_no_address Keine %s-Adresse angegeben!
+networkmenu.error_not_written Die Netzwerkeinstellungen konnten nicht gespeichert werden.
 networkmenu.gateway Standard Gateway
 networkmenu.hostname Hostname
 networkmenu.hostname_hint1 Geben sie den Hostnamen ein
@@ -2515,6 +2556,20 @@ networkmenu.state_no_address keine Adresse
 networkmenu.state_no_cable kein Kabel
 networkmenu.state_not_connected nicht verbunden
 networkmenu.test Netzwerk testen
+networkmenu.wlan Drahtlosnetzwerk (WLAN)
+networkmenu.wlan_check_passphrase Bitte das Passwort prüfen.
+networkmenu.wlan_connected verbunden
+networkmenu.wlan_connecting Verbindung wird hergestellt ...
+networkmenu.wlan_disconnect Trennen
+networkmenu.wlan_disconnect_ask Die Verbindung mit diesem Netzwerk trennen?
+networkmenu.wlan_failed Verbindung fehlgeschlagen.
+networkmenu.wlan_forget Netzwerk vergessen
+networkmenu.wlan_forget_ask Dieses Netzwerk und sein Passwort vergessen?
+networkmenu.wlan_hidden Verstecktes Netzwerk
+networkmenu.wlan_known gespeichert
+networkmenu.wlan_passphrase_invalid Das Passwort muss 8 bis 63 Zeichen lang sein.
+networkmenu.wlan_unavailable Der WLAN-Dienst oder der WLAN-Adapter ist nicht bereit.
+networkmenu.wlan_unsupported Diese Art von Netzwerk wird nicht unterstützt.
 neutrino_starting %s %s wird gestartet ...
 nfs.active_shares Aktive Freigaben
 nfs.alreadymounted Verzeichnis bereits gemountet.
@@ -2603,6 +2658,9 @@ opkg.messagebox.install.older %s ist in der neueren Version %s installiert.\nTro
 opkg.messagebox.please.wait Bitte warten...!
 opkg.messagebox.reinstall %s erneut installieren?
 opkg.messagebox.remove %s entfernen?
+opkg.messagebox.remove.along Nicht mehr benötigte Pakete werden mit entfernt (%s): %s
+opkg.messagebox.remove.groups Beim Aktualisieren des Systems kann Entferntes zurückkommen, denn es gehört zu: %s
+opkg.messagebox.remove.needed %s lässt sich nicht entfernen, der Box würde dann fehlen: %s
 opkg.messagebox.remove.plugins %s wird von diesen Plugins benötigt, die mit entfernt werden: %s\nAlle entfernen?
 opkg.messagebox.remove.plugins.recommended %s wird von diesen Plugins benötigt, die mit entfernt werden: %s\nSie werden nur empfohlen von: %s\nKein anderes installiertes Paket benötigt sie. Alle entfernen?
 opkg.messagebox.remove.recommended %s wird nur empfohlen von: %s\nKein installiertes Paket benötigt es. Entfernen?
@@ -3061,12 +3119,14 @@ stringinput.caps Groß/Klein
 stringinput.char_not_allowed Zeichen ist hier nicht erlaubt.
 stringinput.clear Alles löschen
 stringinput.empty_not_allowed Eingabe darf nicht leer sein.
+stringinput.hide Maskieren
 stringinput.insert Einfügen
 stringinput.invalid_date Dieses Datum gibt es nicht.
 stringinput.maxchars_reached Maximale Zeichenzahl erreicht.
 stringinput.range Erlaubt sind Werte von %d bis %d.
 stringinput.save Speichern
 stringinput.save_failed Eingabe kann nicht gespeichert werden.
+stringinput.show Klartext
 stringinput.space Leerzeichen
 subtitles.charset Zeichensatz
 subtitles.head Untertitel

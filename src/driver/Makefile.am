@@ -22,6 +22,7 @@ AM_CPPFLAGS += \
 	-I$(top_srcdir)/src/include \
 	@AVFORMAT_CFLAGS@ \
 	@AVUTIL_CFLAGS@ \
+	@CURL_CFLAGS@ \
 	@FREETYPE_CFLAGS@ \
 	@HWLIB_CFLAGS@ \
 	@LUA_CFLAGS@ \
@@ -46,6 +47,7 @@ libneutrino_driver_a_SOURCES = \
 	moviecut.cpp \
 	movieinfo.cpp \
 	neutrinofonts.cpp \
+	pinrules.cpp \
 	radiotext.cpp \
 	radiotools.cpp \
 	rcinput.cpp \

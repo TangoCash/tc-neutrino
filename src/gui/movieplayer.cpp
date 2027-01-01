@@ -76,6 +76,7 @@
 #include <system/helpers.h>
 #include <system/helpers-json.h>
 #include <system/heldmessages.h>
+#include <system/m3u.h>
 #include <coreapi/archive.h>
 #include <coreapi/channels.h>
 #include <coreapi/osd.h>
@@ -1112,6 +1113,14 @@ void CMoviePlayerGui::cutNeutrino()
 		bool isRadioMode = (m_LastMode == NeutrinoModes::mode_radio || m_LastMode == NeutrinoModes::mode_webradio);
 		m_ThisMode = (isRadioMode) ? NeutrinoModes::mode_webradio : NeutrinoModes::mode_webtv;
 		m_LastMode |= NeutrinoModes::norezap;
+#if HAVE_CST_HARDWARE
+		/* lockPlayBack() keeps the last picture, for a paused timeshift.
+		 * On the way to a web stream it would stand there until the first
+		 * new one, with which libcoolstream unblanks. Web radio keeps its
+		 * picture. */
+		if (!isRadioMode)
+			videoDecoder->setBlank(true);
+#endif
 	}
 	else
 	{
@@ -1154,12 +1163,16 @@ void CMoviePlayerGui::restoreNeutrino()
 	g_Zapit->unlockPlayBack();
 #endif
 	printf("%s: restore mode %s\n", __func__, neutrinoMode_to_string(m_LastMode));fflush(stdout);
-#if 0
-	if (m_LastMode == NeutrinoModes::mode_tv)
-		g_RCInput->postMsg(NeutrinoMessages::EVT_PROGRAMLOCKSTATUS, 0x200, false);
-#endif
-	if (m_LastMode != NeutrinoModes::mode_unknown)
+	if (m_LastMode != NeutrinoModes::mode_unknown) {
+		const bool same_mode = CNeutrinoApp::getInstance()->getMode() == m_LastMode;
 		CNeutrinoApp::getInstance()->handleMsg(NeutrinoMessages::CHANGEMODE, m_LastMode);
+		/* a recording that took the live tuner has set the mode already: no zap
+		   follows then, and the lock status that comes with it stays out */
+		if (same_mode) {
+			g_InfoViewer->forgetEPG();
+			g_InfoViewer->reportEPG();
+		}
+	}
 
 #if 0
 	if (m_LastMode == NeutrinoModes::mode_tv) {
@@ -1604,7 +1617,7 @@ void CMoviePlayerGui::makeFilename()
 			pretty_name = file_name;
 
 		if (pretty_name.substr(0,14)=="videoplayback?") {//youtube name
-			if (!p_movie_info->epgTitle.empty())
+			if (p_movie_info && !p_movie_info->epgTitle.empty())
 				pretty_name = p_movie_info->epgTitle;
 			else
 				pretty_name = "";
@@ -1626,10 +1639,29 @@ MI_MOVIE_INFO *CMoviePlayerGui::movieInfoOf(const CFile &file)
 	return NULL;
 }
 
+/* The data of a file added in the playlist dialog, read from the data file
+   beside it. NULL without one, and for an .xml that is something else: when
+   playback stops, what is returned here is saved under that name. */
+MI_MOVIE_INFO *CMoviePlayerGui::loadAddedInfo(const CFile &file)
+{
+	/* A folder is added with all that is in it: a data file and a picture are
+	   entries as well, and lead to the data of the recording beside them. */
+	if (!filefilter_video.matchFilter(file.Name) && !filefilter_audio.matchFilter(file.Name))
+		return NULL;
+
+	added_info.clear();
+	added_info.file = file;
+	CMovieInfo info;
+	if (info.loadMovieInfo(&added_info) && !(added_info.epgTitle.empty() && added_info.channelName.empty()))
+		return &added_info;
+	return NULL;
+}
+
 bool CMoviePlayerGui::prepareFile(CFile *file)
 {
 	bool ret = true;
 
+	vpid = 0; vtype = 0;
 	numpida = 0; currentapid = 0;
 	currentspid = -1;
 	numsubs = 0;
@@ -1642,17 +1674,22 @@ bool CMoviePlayerGui::prepareFile(CFile *file)
 	}
 	if (isMovieBrowser) {
 		if (filelist_it != filelist.end()) {
-			MI_MOVIE_INFO *mi = movieInfoOf(*file);
-			if (mi) {
-				p_movie_info = mi;
-				startposition = p_movie_info->bookmarks.start > 0 ? p_movie_info->bookmarks.start*1000 : -1;
-				printf("CMoviePlayerGui::prepareFile: file %s start %d\n", file_name.c_str(), startposition);
-			}
+			// NULL for a file without data, never that of the file before
+			p_movie_info = movieInfoOf(*file);
+			if (!p_movie_info)
+				p_movie_info = loadAddedInfo(*file);
+			if (!p_movie_info)
+				is_file_player = true;
+			startposition = p_movie_info && p_movie_info->bookmarks.start > 0 ? p_movie_info->bookmarks.start*1000 : -1;
+			printf("CMoviePlayerGui::prepareFile: file %s start %d\n", file_name.c_str(), startposition);
 		}
 		fillPids();
 	}
-	if (file->getType() == CFile::FILE_ISO)
-		ret = mountIso(file);
+	// by the target: the name of an entry from a playlist may be a title
+	CFile target;
+	target.Name = file_name;
+	if (target.getType() == CFile::FILE_ISO && file_name.find("://") == std::string::npos)
+		ret = mountIso();
 	//else if (file->getType() == CFile::FILE_PLAYLIST)
 		//parsePlaylist(file);
 
@@ -1793,11 +1830,12 @@ bool CMoviePlayerGui::SelectFile()
 				is_file_player = true;
 				if (file->getType() == CFile::FILE_PLAYLIST)
 					parsePlaylist(file);
+				// a playlist without entries leaves none to play
 				if (!filelist.empty()) {
 					filelist_it = filelist.begin();
 					file = &(*filelist_it);
+					ret = prepareFile(file);
 				}
-				ret = prepareFile(file);
 			}
 		}
 		menu_ret = filebrowser->getMenuRet();
@@ -2082,8 +2120,9 @@ bool CMoviePlayerGui::StartWebtv(void)
 	printf("[movieplayer] %s: VU+ ARM, setBlank(false) skipped\n", __func__);
 #elif !HAVE_CST_HARDWARE
 	/* CST: libcoolstream unblanks with the first new picture. Here, before
-	 * the stream is open, the last picture of the old one would show again. */
-	if (videoDecoder->getBlank())
+	 * the stream is open, the last picture of the old one would show again.
+	 * Web radio: unblanking would take the radio picture away. */
+	if (videoDecoder->getBlank() && CNeutrinoApp::getInstance()->getMode() != NeutrinoModes::mode_webradio)
 		videoDecoder->setBlank(false);
 #endif
 
@@ -2464,6 +2503,9 @@ bool CMoviePlayerGui::scriptGetUrl(const std::string &script, const std::string 
 	} else {
 #ifdef ENABLE_LUA
 		CLuaInstance *lua = new CLuaInstance();
+		/* the video is blank while a web channel starts, and a zap to that
+		 * channel would run the script again, without end */
+		lua->leaveChannel();
 		lua->runScript(script_file.c_str(), &args, &result_code, &result_string, &script_error_text);
 		delete lua;
 #endif
@@ -2795,12 +2837,17 @@ bool CMoviePlayerGui::PlayBackgroundStart(const std::string &file, const std::st
 	if (g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_NEVER) {
 		const int age = coreapi::channels::nameAge(name);
 		if (age > -1 && age >= g_settings.parentallock_lockage && g_settings.parentallock_prompt != PARENTALLOCK_PROMPT_NEVER) {
+			// music or pictures: the way back to live TV starts the channel again
+			if (!CNeutrinoApp::getInstance()->showsLive())
+				return false;
 			zp = new CZapProtection(g_settings.parentallock_pincode, age);
 			bool unlocked = zp->check();
 			delete zp;
 			zp = NULL;
 			if (!unlocked)
 				return false;
+			// the PIN counts for a locked channel as well
+			g_RemoteControl->startvideo();
 		} else {
 			CZapitChannel * channel = CServiceManager::getInstance()->FindChannel(chan);
 			if (channel && channel->Locked() != g_settings.parentallock_defaultlocked && !CNeutrinoApp::getInstance()->channelList->checkLockStatus(0x100))
@@ -2949,7 +2996,7 @@ bool CMoviePlayerGui::IsWebtvActive()
  * webtv -> tv (with a DVB start/stop in between) -> webtv on every stream
  * reload. That bounce blanked the video layer around whatever the OSD was
  * showing - a grey screen around an open menu on the boxes. */
-bool CMoviePlayerGui::RestartBackground(const std::string &file, const std::string &name, t_channel_id chan, const std::string &script)
+bool CMoviePlayerGui::RestartBackground(std::string file, std::string name, t_channel_id chan, std::string script)
 {
 	mutex.lock();
 	webtv_restart_transition = true;
@@ -3508,7 +3555,8 @@ void CMoviePlayerGui::PlayFileLoop(void)
 	int eof2 = 0;
 	int position_tmp = 0;
 #endif
-	bool at_eof = !(playstate >= CMoviePlayerGui::PLAY);;
+	const bool started = playstate >= CMoviePlayerGui::PLAY;
+	bool at_eof = !started;
 	// at the end of the list no other file has come: it is still the one taken out
 	if (filelist_it != filelist.end())
 		playing_removed = false;
@@ -3844,7 +3892,6 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				dropInfoViewer();
 				disableOsdElements(MUTE);
 				CFileBrowser *playlist = new CFileBrowser();
-				CFile *pfile = NULL;
 				const size_t place = std::distance( filelist.begin(), filelist_it ) + 1;
 				const bool listed = playing_removed || filelist_it != filelist.end();
 				for (size_t i = 0; i < filelist.size(); i++)
@@ -3853,14 +3900,11 @@ void CMoviePlayerGui::PlayFileLoop(void)
 				if (playlist->playlist_manager(filelist, std::min(place, filelist.size()) - 1, is_audio_playing))
 				{
 					playstate = CMoviePlayerGui::STOPPED;
-					CFile *sfile = NULL;
-					for (filelist_it = filelist.begin(); filelist_it != filelist.end(); ++filelist_it)
-					{
-						pfile = &(*filelist_it);
-						sfile = playlist->getSelectedFile();
-						if ( (sfile->getFileName() == pfile->getFileName()) && (sfile->getPath() == pfile->getPath()))
-							break;
-					}
+					filelist_it = filelist.begin() + playlist->getSelectedIndex();
+				}
+				else if (playstate < CMoviePlayerGui::PLAY) {
+					// ended by a message in the dialog, which has put its list back
+					ClearQueue();
 				}
 				else {
 					filelist_it = filelist.end();
@@ -4139,7 +4183,9 @@ void CMoviePlayerGui::PlayFileLoop(void)
 	}
 	printf("CMoviePlayerGui::PlayFile: exit, isMovieBrowser %d p_movie_info %p\n", isMovieBrowser, p_movie_info);
 	playstate = CMoviePlayerGui::STOPPED;
-	handleMovieBrowser((neutrino_msg_t) g_settings.mpkey_stop, position);
+	// one that never played keeps the place it was stopped at before
+	if (started)
+		handleMovieBrowser((neutrino_msg_t) g_settings.mpkey_stop, position);
 	if (position >= 300000 || (duration < 300000 && (position > (duration /2))))
 		makeScreenShot(true);
 
@@ -4358,6 +4404,7 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 	if(duration <= 0)
 		UpdatePosition();
 
+	MI_MOVIE_INFO *shown = p_movie_info;
 	std::vector<std::string> keys, values;
 	playback->GetMetadata(keys, values);
 	size_t count = keys.size();
@@ -4379,8 +4426,13 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 				continue;
 			}
 		}
-		if (!movie_info.channelName.empty() || !movie_info.epgTitle.empty())
-			p_movie_info = &movie_info;
+		if (!movie_info.channelName.empty() || !movie_info.epgTitle.empty()) {
+			shown = &movie_info;
+			/* From the movie browser it stays the file's own data, NULL
+			   without any: a stop saves it, and bookmarks go into it. */
+			if (!isMovieBrowser)
+				p_movie_info = shown;
+		}
 #ifdef ENABLE_GRAPHLCD
 	if (!bgThread) {
 		if (p_movie_info)
@@ -4411,10 +4463,10 @@ void CMoviePlayerGui::callInfoViewer(bool init_vzap_it)
 		return;
 	}
 
-	if (p_movie_info) {
+	if (shown) {
 
 		MI_MOVIE_INFO *mi;
-		mi = p_movie_info;
+		mi = shown;
 		if (!filelist.empty() && g_settings.mode_left_right_key_tv == SNeutrinoSettings::VZAP)
 		{
 			// a file taken out of the list keeps its own data while it plays
@@ -4519,6 +4571,8 @@ void CMoviePlayerGui::waitAudioView(neutrino_msg_t *msg, neutrino_msg_data_t *da
 	CAudioView *view = CAudioView::getInstance();
 	// the screensaver has the OSD to itself, transparent or not
 	const bool saver = CScreenSaver::getInstance()->isActive();
+	// without bars nothing is painted: one wait for a message, no look at the pts
+	const bool bars = !saver && view->followSwitch();
 	// the picture back where something left the OSD transparent
 	if (!saver)
 		view->fill();
@@ -4529,7 +4583,7 @@ void CMoviePlayerGui::waitAudioView(neutrino_msg_t *msg, neutrino_msg_data_t *da
 			*data = 0;
 			return;
 		}
-		g_RCInput->getMsg_ms(msg, data, (int)std::min<int64_t>(40, left));
+		g_RCInput->getMsg_ms(msg, data, (int)(bars ? std::min<int64_t>(40, left) : left));
 		if (*msg != CRCInput::RC_timeout) {
 			// a key or an event: whatever it opens may cover the bar
 			if (*msg <= CRCInput::RC_MaxRC)
@@ -4539,7 +4593,7 @@ void CMoviePlayerGui::waitAudioView(neutrino_msg_t *msg, neutrino_msg_data_t *da
 		uint64_t pts = 0;
 #if HAVE_ARM_HARDWARE || HAVE_MIPS_HARDWARE
 		mutex.lock();
-		if (playback && playstate == CMoviePlayerGui::PLAY && !saver)
+		if (playback && playstate == CMoviePlayerGui::PLAY && bars)
 			playback->GetPts(pts);
 		mutex.unlock();
 #endif
@@ -4968,6 +5022,8 @@ void CMoviePlayerGui::handleMovieBrowser(neutrino_msg_t msg, int /*position*/)
 			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEPLAYER_HEAD, !isMovieBrowser, NULL, &cSelectedMenuBookStart[0]));
 			bookStartMenu.addItem(GenericMenuSeparatorLine);
 #endif
+			// a file without data has no place for bookmarks
+			const bool has_info = isMovieBrowser && p_movie_info;
 			const char *unit_short_minute = g_Locale->getText(LOCALE_UNIT_SHORT_MINUTE);
 			char play_pos[32];
 			int lastplaystop = p_movie_info ? p_movie_info->bookmarks.lastPlayStop/60:0;
@@ -4979,15 +5035,15 @@ void CMoviePlayerGui::handleMovieBrowser(neutrino_msg_t msg, int /*position*/)
 			if (p_movie_info && p_movie_info->bookmarks.end != 0)
 				snprintf(end_pos, sizeof(end_pos), "%3d %s", p_movie_info->bookmarks.end/60, unit_short_minute);
 
-			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_LASTMOVIESTOP, isMovieBrowser, play_pos, &cSelectedMenuBookStart[1]));
+			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_LASTMOVIESTOP, has_info, play_pos, &cSelectedMenuBookStart[1]));
 			bookStartMenu.addItem(new CMenuSeparator(CMenuSeparator::LINE | CMenuSeparator::STRING, LOCALE_MOVIEBROWSER_BOOK_ADD));
-			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_NEW, isMovieBrowser, NULL, &cSelectedMenuBookStart[2]));
+			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_NEW, has_info, NULL, &cSelectedMenuBookStart[2]));
 			bookStartMenu.addItem(new CMenuSeparator());
-			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_TYPE_FORWARD, isMovieBrowser, NULL, &cSelectedMenuBookStart[3], NULL, CRCInput::RC_red));
-			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_TYPE_BACKWARD, isMovieBrowser, NULL, &cSelectedMenuBookStart[4], NULL, CRCInput::RC_green));
+			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_TYPE_FORWARD, has_info, NULL, &cSelectedMenuBookStart[3], NULL, CRCInput::RC_red));
+			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_TYPE_BACKWARD, has_info, NULL, &cSelectedMenuBookStart[4], NULL, CRCInput::RC_green));
 			bookStartMenu.addItem(new CMenuSeparator());
-			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_MOVIESTART, isMovieBrowser, start_pos, &cSelectedMenuBookStart[5], NULL, CRCInput::RC_yellow));
-			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_MOVIEEND, isMovieBrowser, end_pos, &cSelectedMenuBookStart[6], NULL, CRCInput::RC_blue));
+			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_MOVIESTART, has_info, start_pos, &cSelectedMenuBookStart[5], NULL, CRCInput::RC_yellow));
+			bookStartMenu.addItem(new CMenuForwarder(LOCALE_MOVIEBROWSER_BOOK_MOVIEEND, has_info, end_pos, &cSelectedMenuBookStart[6], NULL, CRCInput::RC_blue));
 
 			// no, nothing else to do, we open a new bookmark menu
 			new_bookmark.name = "";	// use default name
@@ -5625,59 +5681,47 @@ void CMoviePlayerGui::selectAutoLang()
 
 void CMoviePlayerGui::parsePlaylist(CFile *file)
 {
-	std::ifstream infile;
-	char cLine[1024];
-	char name[1024] = { 0 };
 	std::string file_path = file->getPath();
-	infile.open(file->Name.c_str(), std::ifstream::in);
+	std::ifstream infile(file->Name.c_str());
 	filelist_it = filelist.erase(filelist_it);
-	CFile tmp_file;
-	while (infile.good())
+	m3u::Entry entry;
+	while (m3u::next(infile, entry))
 	{
-		infile.getline(cLine, sizeof(cLine));
-		size_t len = strlen(cLine);
-		if (len > 0 && cLine[len-1]=='\r')
-			cLine[len-1]=0;
-
-		int dur;
-		sscanf(cLine, "#EXTINF:%d,%[^\n]\n", &dur, name);
-		if (len > 0 && cLine[0]!='#')
+		CFile tmp_file;
+		tmp_file.Name = entry.title;
+		const char *line = entry.target.c_str();
+		const char *url = NULL;
+		if ((url = strstr(line, "http://")) || (url = strstr(line, "https://")) || (url = strstr(line, "rtmp://")) || (url = strstr(line, "rtsp://")) || (url = strstr(line, "rtp://")) || (url = strstr(line, "mmsh://")))
 		{
-			char *url = NULL;
-			if ((url = strstr(cLine, "http://")) || (url = strstr(cLine, "https://")) || (url = strstr(cLine, "rtmp://")) || (url = strstr(cLine, "rtsp://")) || (url = strstr(cLine, "rtp://")) || (url = strstr(cLine, "mmsh://")) ) {
-				if (url != NULL) {
-					printf("name %s [%d] url: %s\n", name, dur, url);
-					tmp_file.Name = name;
-					tmp_file.Url = url;
-					filelist.push_back(tmp_file);
-				}
-			}
-			else
-			{
-				printf("name %s [%d] file: %s\n", name, dur, cLine);
-				std::string illegalChars = "\\/:?\"<>|";
-				std::string::iterator it;
-				std::string name_s = name;
-				for (it = name_s.begin() ; it < name_s.end() ; ++it){
-					bool found = illegalChars.find(*it) != std::string::npos;
-					if(found){
-						*it = ' ';
-					}
-				}
-				tmp_file.Name = name_s;
-				tmp_file.Url = file_path + cLine;
-				filelist.push_back(tmp_file);
-			}
+			tmp_file.Url = url;
 		}
+		else
+		{
+			std::string illegalChars = "\\/:?\"<>|";
+			std::string::iterator it;
+			for (it = tmp_file.Name.begin(); it < tmp_file.Name.end(); ++it)
+			{
+				if (illegalChars.find(*it) != std::string::npos)
+					*it = ' ';
+			}
+			/* Taken as it is when there is such a file. Else it counts from the
+			   folder of the list, as in a list written for the top of a disk. */
+			const bool full = entry.target[0] == '/' && file_exists(entry.target.c_str());
+			tmp_file.Url = full ? entry.target : file_path + entry.target;
+		}
+		if (tmp_file.Name.empty())
+			tmp_file.Name = m3u::nameOf(tmp_file.Url);
+		printf("name %s [%d] %s: %s\n", tmp_file.Name.c_str(), entry.duration, url ? "url" : "file", tmp_file.Url.c_str());
+		filelist.push_back(tmp_file);
 	}
 	filelist_it = filelist.begin();
 }
 
-bool CMoviePlayerGui::mountIso(CFile *file)
+bool CMoviePlayerGui::mountIso()
 {
-	printf("ISO file passed: %s\n", file->Name.c_str());
+	printf("ISO file passed: %s\n", file_name.c_str());
 	safe_mkdir(ISO_MOUNT_POINT);
-	if (my_system(5, "mount", "-o", "loop", file->Name.c_str(), ISO_MOUNT_POINT) == 0) {
+	if (my_system(5, "mount", "-o", "loop", file_name.c_str(), ISO_MOUNT_POINT) == 0) {
 		makeFilename();
 		file_name = "/media/iso";
 		iso_file = true;

@@ -2,6 +2,7 @@
  * audioview.h - what the movie player shows while sound alone plays
  *
  * Copyright (C) 2026 NI-Team
+ * Copyright (C) 2026 Tuxbox-Project (additions, fixes)
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -40,9 +41,23 @@
    line lies at 5/9 of its height, where calcArea() puts them. Without the
    bars the player keeps mp3.jpg and radio mode radiomode.jpg.
 
-   The bars are only painted while their area is theirs: each pixel
-   transparent, the picture's or what they painted last. A window over it
-   stops them until it is gone. */
+   The bars are only painted while their area is theirs: no window has
+   claimed a part of it (CFrameBuffer::isObscured()), and the pixels looked
+   at are transparent, the picture's or what the bars painted last. Else
+   they wait. Before each picture of the bars that is one pixel in eight,
+   which finds for certain a run of eight foreign pixels, side by side or
+   one below the other, inside the area; what has neither a claim nor such
+   a run can be painted over. Where the bars alone are taken away, each
+   pixel above the infobar is looked at, up to the first that is not theirs.
+
+   When the infobar moves, the bars get a new area above it. The old one and
+   its pixels are kept until the bars could be taken off there, and until
+   then nothing is painted: a window that covers them brings them back when
+   it closes.
+
+   The setting movieplayer_spectrum switches the bars off, picture and
+   infobar stay. Without the bars the tap is off as well, so the sound is
+   neither decoded a second time nor analysed. */
 
 #ifndef __AUDIOVIEW_H__
 #define __AUDIOVIEW_H__
@@ -64,7 +79,8 @@ class CAudioView
 		static std::string picture(const char *other);
 
 		/* before a playback starts: the spectrum's tap on, so the analysis
-		   sees the file from its start (the player reads far ahead) */
+		   sees the file from its start (the player reads far ahead); off
+		   where the bars are switched off */
 		void prepare();
 		/* the playback has video after all: the tap off again */
 		void cancel();
@@ -81,6 +97,11 @@ class CAudioView
 		   the tick go on a later tick, in the thread that paints. */
 		void stop();
 
+		/* takes over a change of the switch while the playback runs: the
+		   tap on or off, and bars still painted go once no window covers
+		   them; true: the bars are wanted. To be called from the thread
+		   that paints. */
+		bool followSwitch();
 		/* the picture into what is transparent on the OSD */
 		void fill();
 		/* one frame of the bars for the moment heard (pts, 90 kHz); none
@@ -90,12 +111,16 @@ class CAudioView
 	private:
 		CAudioView();
 		bool loadPicture();
+		bool onPicture();
+		bool otherScreen();
+		int infobarTop();
 		void calcArea();
-		bool areaFree();
+		void tapOn(bool on);
+		bool areaFree(int rows, int step = 1);
 		static void radioTick();
 		bool endRadio();
 		void render(const std::vector<int> &b);
-		void restoreArea();
+		bool restoreArea();
 
 		CFrameBuffer *frameBuffer;
 		std::mutex m;
@@ -103,9 +128,11 @@ class CAudioView
 		bool osd_picture;	// the movie player's: the picture on the OSD
 		bool radio;		// web radio's bars, on the tick
 		bool painted;
+		bool tapped;		// the tap is on, there may be bars
 		int x, y, w, h;		// the bars' area: bars and floor
 		int bars_h, floor_h;
 		int infobar_y;		// the infobar's top the area was fitted to
+		int screen_w, screen_h;	// the resolution it was fitted to
 		std::vector<fb_pixel_t> pic;	// the picture, the OSD's size
 		int pic_w, pic_h;
 		std::vector<fb_pixel_t> buf;	// the bars' area as painted

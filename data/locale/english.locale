@@ -220,6 +220,30 @@ auto_update_check_off off
 auto_update_check_on_start_only only on start
 auto_update_check_weekly weekly
 blank_screen Blank screen
+bluetooth.auth_failed Pairing failed.\nThe code was wrong or the device refused.
+bluetooth.confirm_code Does the device show this code?
+bluetooth.connected connected
+bluetooth.connecting Connecting ...
+bluetooth.failed The device did not answer.\nPut it into pairing mode and try again.
+bluetooth.gone The device is not found any more.\nPlease search again.
+bluetooth.kind_audio Audio
+bluetooth.kind_gamepad Gamepad
+bluetooth.kind_input Input device
+bluetooth.kind_keyboard Keyboard
+bluetooth.kind_mouse Mouse
+bluetooth.no_profile The device is paired, but nothing on this box can use it.
+bluetooth.none_found No devices found
+bluetooth.paired paired
+bluetooth.pairing Pairing ...
+bluetooth.pin PIN of the device
+bluetooth.power Bluetooth on/off
+bluetooth.power_failed Bluetooth could not be switched.
+bluetooth.remove Remove device
+bluetooth.remove_ask Remove this device and its pairing?
+bluetooth.scan Search for devices
+bluetooth.scan_wait Searching for Bluetooth devices ...
+bluetooth.type_code Type this code on the device and press Enter:
+bluetooth.unavailable Bluetooth is not available.
 bookmarkmanager.delete delete
 bookmarkmanager.name bookmarks
 bookmarkmanager.rename rename
@@ -858,6 +882,7 @@ flashupdate.savesuccess The image was successfully saved \nunder %s.
 flashupdate.selectimage Available images and updates
 flashupdate.settings Update settings
 flashupdate.start_ofgwrite Starting ofgwrite ...
+flashupdate.start_partition_failed Partition %d was written, but the start partition could not be changed.\nThe box goes on starting as before.
 flashupdate.start_selected_partition Start chosen partition?
 flashupdate.titlereadflash Reading Flash
 flashupdate.titlewriteflash Writing Flash
@@ -1416,6 +1441,12 @@ menu.hint_backlight Configure buttons backlight
 menu.hint_backup Backup configs and channels to selected dir
 menu.hint_bedit Edit favorites and bouquets
 menu.hint_blank_screen Turn off VideoDecoder until next event (keypress, timer etc.)
+menu.hint_bluetooth_connect Connect this device
+menu.hint_bluetooth_disconnect Disconnect this device
+menu.hint_bluetooth_no_audio This box cannot play sound over Bluetooth, it lacks the audio service for that
+menu.hint_bluetooth_pair Pair and connect this device
+menu.hint_bluetooth_power Switch the Bluetooth adapter on or off
+menu.hint_bluetooth_scan Search for devices that are in pairing mode
 menu.hint_buildinfo Information about compilers, compiler flags, kernel
 menu.hint_ca_init Configuration of CA-system hardware, CA-module and card slots
 menu.hint_cache_txt Start teletext caching after channel switch
@@ -1680,7 +1711,9 @@ menu.hint_moviebrowser_setup Set selection and display options.
 menu.hint_movieplayer_bisection_jump Start value for bisectional mode to jump forward/backward with page up/down
 menu.hint_movieplayer_display_playtime While playback show playtime instead of movietitle on VFD/LCD
 menu.hint_movieplayer_plugin Choose a plugin that's executed with the one touch key in movieplayer mode
+menu.hint_movieplayer_spectrum Shows the sound of web radio and of audio files in the movie player as bars, from low to high. Switched on while a file plays, they mostly appear with the next title only
 menu.hint_movieplayer_timeosd_while_searching Shows playtime while searching for a short time on OSD
+menu.hint_net_bluetooth Pair and connect speakers, headphones, keyboards, mice and gamepads
 menu.hint_net_broadcast Enter broadcast address.\nIf unsure, use IP address with last .255
 menu.hint_net_dhcp Use DHCP server to auto-configure
 menu.hint_net_djmount Mount UPnP devices as filesystem\nunder /media/00upnp
@@ -1705,7 +1738,6 @@ menu.hint_net_ntpatboot Enable time sync using NTP protocol while booting
 menu.hint_net_ntpenable Enable time sync using NTP protocol.\nIf NTP sync not successful, DVB will be used
 menu.hint_net_ntprefresh Time sync interval
 menu.hint_net_ntpserver Enter NTP server name
-menu.hint_net_pass Enter passkey (WPA-PSK)
 menu.hint_net_proxy If you use proxy to access internet\nconfigure it here for online software update
 menu.hint_net_proxypass Proxy user password\nif authorization required
 menu.hint_net_proxyserver Proxy server name
@@ -1714,11 +1746,17 @@ menu.hint_net_services Configure network services:\nTelnet, ftp, uPnp
 menu.hint_net_setupnow Apply current settings
 menu.hint_net_setuponstartup Start network at boot time
 menu.hint_net_show Show current network settings
-menu.hint_net_ssid Enter SSID of wireless network\nyou want to connect to
 menu.hint_net_ssid_scan Scan for available WLAN networks
 menu.hint_net_telnet Enable telnet login to your box
 menu.hint_net_test Test network connection: ping gateway,\nname server and external IP
 menu.hint_net_ushare Share connected HDD over uPnp
+menu.hint_net_wlan Search for wireless networks and connect to one
+menu.hint_net_wlan_connected The box is connected to this network. OK disconnects it, yellow forgets the network and its passphrase
+menu.hint_net_wlan_disconnect End the wireless connection. The network and its passphrase stay stored
+menu.hint_net_wlan_hidden Connect to a wireless network that does not broadcast its name, so the list does not show it. You enter its name and passphrase yourself
+menu.hint_net_wlan_known OK connects to this stored network, yellow forgets the network and its passphrase
+menu.hint_net_wlan_open OK connects to this network. It is open: it needs no passphrase and encrypts nothing
+menu.hint_net_wlan_protected OK asks for the passphrase and connects to this network
 menu.hint_net_xupnpd Share live channels over UPNP
 menu.hint_netfs_automount_write Save automount entries and write %s
 menu.hint_netfs_fstab_domount Mount fstab entries
@@ -2426,6 +2464,7 @@ movieplayer.help_button_menu Open main menu
 movieplayer.help_button_pause Pause / Continue
 movieplayer.help_button_stop Stop
 movieplayer.plugin Movieplayer plugin
+movieplayer.spectrum Spectrum for sound without a picture
 movieplayer.starting Starting playback ...
 movieplayer.timeosd_while_searching Show playtime while searching
 movieplayer.titles Titles
@@ -2468,11 +2507,13 @@ netfs.menu_main_intro Configuration of fstab and auto.net
 netfs.pass Pass
 networkmenu.apply_settings Changes are applied
 networkmenu.apply_settings_now Do you want to apply settings now?
+networkmenu.bluetooth Bluetooth
 networkmenu.broadcast Broadcast
 networkmenu.dhcp DHCP
 networkmenu.error_hostname Invalid hostname!\nLetters, digits, hyphens and underscores are allowed.
 networkmenu.error_invalid_entry Invalid entry: %s
 networkmenu.error_no_address Missing %s-address!
+networkmenu.error_not_written The network settings could not be written.
 networkmenu.gateway default gateway
 networkmenu.hostname Hostname
 networkmenu.hostname_hint1 Enter hostname
@@ -2515,6 +2556,20 @@ networkmenu.state_no_address no address
 networkmenu.state_no_cable no cable
 networkmenu.state_not_connected not connected
 networkmenu.test Test network now
+networkmenu.wlan Wireless network (WLAN)
+networkmenu.wlan_check_passphrase Please check the passphrase.
+networkmenu.wlan_connected connected
+networkmenu.wlan_connecting Connecting ...
+networkmenu.wlan_disconnect Disconnect
+networkmenu.wlan_disconnect_ask Disconnect from this network?
+networkmenu.wlan_failed Connection failed.
+networkmenu.wlan_forget Forget network
+networkmenu.wlan_forget_ask Forget this network and its passphrase?
+networkmenu.wlan_hidden Hidden network
+networkmenu.wlan_known saved
+networkmenu.wlan_passphrase_invalid The passphrase needs 8 to 63 characters.
+networkmenu.wlan_unavailable The wireless service or the wireless adapter is not ready.
+networkmenu.wlan_unsupported This kind of network is not supported.
 neutrino_starting %s %s starting ...
 nfs.active_shares Active shares
 nfs.alreadymounted Directory already mounted
@@ -2603,6 +2658,9 @@ opkg.messagebox.install.older %s is installed in the newer version %s.\nInstall 
 opkg.messagebox.please.wait Please wait...!
 opkg.messagebox.reinstall Re-install %s?
 opkg.messagebox.remove Remove %s?
+opkg.messagebox.remove.along Packages no longer needed are removed as well (%s): %s
+opkg.messagebox.remove.groups A system update can bring back what is removed, as it belongs to: %s
+opkg.messagebox.remove.needed %s can not be removed, the box would then lack: %s
 opkg.messagebox.remove.plugins %s is needed by these plugins, which are removed with it: %s\nRemove them all?
 opkg.messagebox.remove.plugins.recommended %s is needed by these plugins, which are removed with it: %s\nThey are only recommended by: %s\nNo other installed package needs them. Remove them all?
 opkg.messagebox.remove.recommended %s is only recommended by: %s\nNo installed package needs it. Remove it?
@@ -3061,12 +3119,14 @@ stringinput.caps Upper/lower
 stringinput.char_not_allowed Character not allowed here.
 stringinput.clear clear all
 stringinput.empty_not_allowed Input must not be empty.
+stringinput.hide Hide
 stringinput.insert Insert
 stringinput.invalid_date This date does not exist.
 stringinput.maxchars_reached Maximum number of characters reached.
 stringinput.range Allowed values are %d to %d.
 stringinput.save Save
 stringinput.save_failed Input cannot be saved.
+stringinput.show Show
 stringinput.space Space
 subtitles.charset Charset
 subtitles.head Subtitles

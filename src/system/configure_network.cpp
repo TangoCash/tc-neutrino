@@ -96,6 +96,19 @@ void CNetworkConfig::init_vars(void)
 		address = ip;
 	}
 
+	/* an address iwd has set carries no broadcast, and a static setup need
+	 * not name one: the one of the network is what the menu shows and
+	 * compares against */
+	struct in_addr na, nm;
+	if ((broadcast.empty() || broadcast == "0.0.0.0")
+	    && inet_pton(AF_INET, address.c_str(), &na) == 1 && inet_pton(AF_INET, netmask.c_str(), &nm) == 1) {
+		struct in_addr in;
+		char tmp[40];
+		in.s_addr = na.s_addr | ~nm.s_addr;
+		if (inet_ntop(AF_INET, &in, tmp, sizeof(tmp)))
+			broadcast = tmp;
+	}
+
 	netGetMacAddr(ifname, addr);
 
 	std::stringstream mac_tmp;
@@ -104,17 +117,24 @@ void CNetworkConfig::init_vars(void)
 
 	mac_addr = mac_tmp.str().substr(0,17);
 
-	key = "";
-	ssid = "";
 	wireless = 0;
 	std::string tmp = "/sys/class/net/" + ifname + "/wireless";
 
 	if(access(tmp, R_OK) == 0)
 		wireless = 1;
-	if(wireless)
-		readWpaConfig();
 
 	printf("CNetworkConfig: %s loaded, wireless %s\n", ifname.c_str(), wireless ? "yes" : "no");
+}
+
+void CNetworkConfig::readAssigned(void)
+{
+	init_vars();
+	if (!inet_static)
+	{
+		/* not a change that commitConfig() would have to write */
+		netGetNameserver(nameserver);
+		orig_nameserver = nameserver;
+	}
 }
 
 void CNetworkConfig::copy_to_orig(void)
@@ -128,8 +148,6 @@ void CNetworkConfig::copy_to_orig(void)
 	orig_inet_static     = inet_static;
 	orig_hostname	     = hostname;
 	orig_ifname	     = ifname;
-	orig_ssid	     = ssid;
-	orig_key	     = key;
 }
 
 bool CNetworkConfig::modified_from_orig(void)
@@ -152,10 +170,6 @@ bool CNetworkConfig::modified_from_orig(void)
 		if(orig_ifname	      != ifname)
 			printf("CNetworkConfig::modified_from_orig: ifname changed\n");
 #endif
-	if(wireless) {
-		if((ssid != orig_ssid) || (key != orig_key))
-			return 1;
-	}
 	/* check for following changes with dhcp enabled trigger apply question on menu quit, 
 	 * even if apply already done */
 	if (inet_static) {
@@ -186,15 +200,15 @@ bool CNetworkConfig::modified_from_orig(void)
 #endif
 }
 
-void CNetworkConfig::commitConfig(void)
+bool CNetworkConfig::commitConfig(bool start)
 {
 	if (!canConfigure())
 	{
 		printf("CNetworkConfig::commitConfig: %s is not configured here\n", ifname.c_str());
-		return;
+		return true;
 	}
 
-	bool modified = modified_from_orig();
+	bool modified = modified_from_orig() || (start && !backendHasSetup());
 	bool nameserver_changed = (nameserver != orig_nameserver);
 
 	if (modified && orig_hostname != hostname)
@@ -208,10 +222,13 @@ void CNetworkConfig::commitConfig(void)
 		}
 	}
 
-	backendCommit(modified, nameserver_changed);
+	/* what was not written stays a change, the menu asks for it again */
+	if (!backendCommit(modified, nameserver_changed, start))
+		return false;
 
 	if (modified || nameserver_changed)
 		copy_to_orig();
+	return true;
 }
 
 bool CNetworkConfig::systemManaged(void)
@@ -251,26 +268,6 @@ bool CNetworkConfig::validAddress(const std::string &address)
 {
 	struct in_addr in;
 	return inet_pton(AF_INET, address.c_str(), &in) == 1;
-}
-
-/* wpa_supplicant reads a quoted string up to the last quote of the line,
- * so the only way out of it is a line break */
-static bool wpaStringOk(const std::string &s)
-{
-	for (size_t i = 0; i < s.length(); i++)
-		if ((unsigned char)s[i] < 0x20 || s[i] == 0x7f)
-			return false;
-	return true;
-}
-
-bool CNetworkConfig::validSsid(const std::string &ssid)
-{
-	return !ssid.empty() && ssid.length() <= 32 && wpaStringOk(ssid);
-}
-
-bool CNetworkConfig::validKey(const std::string &key)
-{
-	return key.empty() || (key.length() >= 8 && key.length() <= 63 && wpaStringOk(key));
 }
 
 /* a name the kernel knows, made of characters that are harmless in a

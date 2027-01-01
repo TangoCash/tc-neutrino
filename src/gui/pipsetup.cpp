@@ -41,7 +41,8 @@ CPipSetup::CPipSetup()
 
 void CPipSetup::load()
 {
-	radio = CNeutrinoApp::getInstance()->getMode() == NeutrinoModes::mode_radio;
+	const int mode = CNeutrinoApp::getInstance()->getMode();
+	radio = mode == NeutrinoModes::mode_radio || mode == NeutrinoModes::mode_webradio;
 	x_coord = radio ? g_settings.pip_radio_x : g_settings.pip_x;
 	y_coord = radio ? g_settings.pip_radio_y : g_settings.pip_y;
 	width = radio ? g_settings.pip_radio_width : g_settings.pip_width;
@@ -71,12 +72,12 @@ void CPipSetup::store(const int before[5])
 // As the box places the window: in radio mode it counts from the television size too.
 int CPipSetup::placedX() const
 {
-	return CNeutrinoApp::pip_recalc_pos_x(x_coord, radio ? g_settings.pip_width : width, pos);
+	return CNeutrinoApp::pip_recalc_pos_x(x_coord, width, pos);
 }
 
 int CPipSetup::placedY() const
 {
-	return CNeutrinoApp::pip_recalc_pos_y(y_coord, radio ? g_settings.pip_height : height, pos);
+	return CNeutrinoApp::pip_recalc_pos_y(y_coord, height, pos);
 }
 
 void CPipSetup::move(int x, int y, bool abs)
@@ -173,6 +174,7 @@ int CPipSetup::exec(CMenuTarget *parent, const std::string &)
 	int oldy = y_coord;
 	int oldw = width;
 	int oldh = height;
+	int oldpos = pos;
 
 	printf("CPipSetup::exec\n");
 	int res = menu_return::RETURN_REPAINT;
@@ -204,6 +206,7 @@ int CPipSetup::exec(CMenuTarget *parent, const std::string &)
 		else if (CNeutrinoApp::getInstance()->backKey(msg) || (msg == CRCInput::RC_spkr))
 		{
 			clear();
+			pos = oldpos;
 			move(oldx, oldy, true);
 			resize(oldw, oldh, true);
 			paint();

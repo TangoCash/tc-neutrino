@@ -161,7 +161,7 @@ void* CTimerManager::timerThread(void *arg)
 			bool changed = false;
 
 			CTimerEventMap::iterator pos = timerManager->events.begin();
-			for(;pos != timerManager->events.end();++pos)
+			while (pos != timerManager->events.end())
 			{
 #ifdef ENABLE_GRAPHLCD
 				if (!setTimerIcon) {
@@ -228,12 +228,12 @@ void* CTimerManager::timerThread(void *arg)
 						pos->second->printEvent();
 					dprintf("\n");
 					delete pos->second;										// delete event
-					timerManager->events.erase(pos++);				// remove from list
+					timerManager->events.erase(pos++);				// remove from list, on to the next one
 					timerManager->m_saveEvents = true;
 					changed = true;
-					if(pos == timerManager->events.end())
-						break;
 				}
+				else
+					++pos;
 			}
 #ifdef ENABLE_GRAPHLCD
 			if (setTimerIcon)
@@ -437,6 +437,7 @@ int CTimerManager::modifyEvent(int peventID, time_t announceTime, time_t alarmTi
 			{
 				CTimerEvent_Record *event_record = static_cast<CTimerEvent_Record*>(event);
 				event_record->recordingDir = data.recordingDir;
+				event_record->checkTitleGiven();
 				event_record->eventInfo.epg_id = 0;
 				event_record->eventInfo.epg_starttime = 0;
 				event_record->getEpgId();
@@ -1287,6 +1288,7 @@ CTimerEvent_Record::CTimerEvent_Record(time_t announce_Time, time_t alarm_Time, 
 	recordingDir = recDir;
 	epgTitle=epg_title;
 	epgTitleGiven = !epgTitle.empty();
+	checkTitleGiven();
 	autoAdjustToEPG = _autoAdjustToEPG;
 	recordingSafety = _recordingSafety;
 	/* The guide names the recording where nobody else did. Everything made
@@ -1344,11 +1346,13 @@ void CTimerEvent_Record::fireEvent()
 {
 	if ((adjustToCurrentEPG()) && (alarmTime > time(NULL)))
 		return;
+	checkTitleGiven();
 	getEpgId();
 	CTimerd::RecordingInfo ri=eventInfo;
 	ri.eventID=eventID;
 	strcpy(ri.recordingDir, recordingDir.substr(0,sizeof(ri.recordingDir)-1).c_str());
 	strcpy(ri.epgTitle, epgTitle.substr(0,sizeof(ri.epgTitle)-1).c_str());
+	ri.epgTitleGiven = epgTitleGiven;
 	CTimerManager::getInstance()->getEventServer()->sendEvent(CTimerdClient::EVT_RECORD_START,
 								  CEventServer::INITID_TIMERD,
 								  &ri,
@@ -1360,11 +1364,13 @@ void CTimerEvent_Record::announceEvent()
 {
 	if ((adjustToCurrentEPG()) && (announceTime > time(NULL)))
 		return;
+	checkTitleGiven();
 	Refresh();
 	CTimerd::RecordingInfo ri=eventInfo;
 	ri.eventID=eventID;
 	strcpy(ri.recordingDir, recordingDir.substr(0,sizeof(ri.recordingDir)-1).c_str());
 	strcpy(ri.epgTitle, epgTitle.substr(0,sizeof(ri.epgTitle)-1).c_str());
+	ri.epgTitleGiven = epgTitleGiven;
 	CTimerManager::getInstance()->getEventServer()->sendEvent(CTimerdClient::EVT_ANNOUNCE_RECORD, CEventServer::INITID_TIMERD,
 								  &ri,sizeof(CTimerd::RecordingInfo));
 	dprintf("Record announcement\n");
@@ -1424,6 +1430,7 @@ void CTimerEvent_Record::saveToConfig(CConfigFile *config)
 //------------------------------------------------------------
 void CTimerEvent_Record::Reschedule()
 {
+	checkTitleGiven();
 	// clear epg_id on reschedule
 	eventInfo.epg_id = 0;
 	eventInfo.epg_starttime = 0;
@@ -1433,6 +1440,18 @@ void CTimerEvent_Record::Reschedule()
 		epgTitle="";
 	CTimerEvent::Reschedule();
 	getEpgId();
+}
+//------------------------------------------------------------
+void CTimerEvent_Record::checkTitleGiven()
+{
+	/* The web interface sends the title of the event along with the timer.
+	   Kept as the timer's own, it would stay when the timer is moved to
+	   another event. */
+	if (!epgTitleGiven || eventInfo.epg_id == 0)
+		return;
+	CShortEPGData epgdata;
+	if (CEitManager::getInstance()->getEPGidShort(eventInfo.epg_id, &epgdata))
+		epgTitleGiven = timerepg::titleGiven(epgTitle, epgdata.title, EPG_TITLE_MAXLEN - 1);
 }
 //------------------------------------------------------------
 void CTimerEvent_Record::getEpgId()

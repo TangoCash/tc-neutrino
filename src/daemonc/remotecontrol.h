@@ -79,6 +79,10 @@ class CRemoteControl
 		void getNVODs();
 		void getSubChannels();
 		void copySubChannelsToZapit(void);
+		bool waitsForPin() const;
+		// goes along with a lock status and changes with every zap
+		uint16_t zap_mark;
+		void postLockStatus(const int status);
 
 	public:
 		t_channel_id current_channel_id;
@@ -102,11 +106,27 @@ class CRemoteControl
 
 		CRemoteControl();
 		void zapTo_ChannelID(const t_channel_id channel_id, const std::string &channame, int channum, const bool start_video = true);
+		/* Whether the picture of the channel zapit stands on may be shown:
+		   it is the channel shown here and not held back for the PIN. While
+		   a zap is under way, the two can stand on different channels. */
+		bool shows(const t_channel_id channel_id) const
+		{
+			return is_video_started && (channel_id == current_channel_id || channel_id == current_sub_channel_id);
+		}
+		/* What an EVT_PROGRAMLOCKSTATUS carries: the status and the mark of
+		   the zap it belongs to. */
+		neutrino_msg_data_t lockStatusData(const int status) const { return ((neutrino_msg_data_t) zap_mark << 16) | status; }
+		/* The status in the data of an EVT_PROGRAMLOCKSTATUS, -1 where the
+		   channel was changed since it was sent: it is about the one before. */
+		int lockStatusOf(const neutrino_msg_data_t data) const { return (data >> 16) == zap_mark ? (int) (data & 0xFFFF) : -1; }
 		void startvideo();
 		void stopvideo();
 		void queryAPIDs();
 		void setAPID(uint32_t APID);
-		void processAPIDnames();
+		/* Names the audio tracks. choose: and picks one, by the preferred
+		   languages. Only for tracks just read: a name replaces the code of
+		   the language. */
+		void processAPIDnames(const bool choose = true);
 		const std::string &setSubChannel(const int numSub, const bool force_zap = false);
 		const std::string &subChannelUp(void);
 		const std::string &subChannelDown(void);
@@ -115,6 +135,16 @@ class CRemoteControl
 		void tvMode();
 
 		int handleMsg(const neutrino_msg_t msg, neutrino_msg_data_t data);
+		/* the number the EPG of the live channel goes by */
+		t_channel_id currentEpgID() const;
+		/* whether a number of sectionsd's, which has 48 bits, stands for the
+		   live channel or the subservice that plays */
+		bool isLiveService(const t_channel_id service) const
+		{
+			const t_channel_id mask = 0xFFFFFFFFFFFFULL;
+			return service == (current_channel_id & mask) ||
+			       (current_sub_channel_id != 0 && service == (current_sub_channel_id & mask));
+		}
 		inline const std::string &getCurrentChannelName(void) const { return current_channel_name; }
 		inline const int &getCurrentChannelNumber(void) const { return current_channel_num; }
 };

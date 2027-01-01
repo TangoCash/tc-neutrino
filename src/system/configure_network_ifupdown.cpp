@@ -28,11 +28,76 @@
 #include <lib/libnet/network_interfaces.h> /* getInetAttributes, setInetAttributes */
 #include <fstream>
 #include <system/helpers.h>
+#include "wpa_client.h"                    /* WPA_CONFIG */
 
-#define WPA_CONFIG "/etc/wpa_supplicant.conf"
+#ifndef ENABLE_IWD
+/* the networks are wpa_supplicant's, chosen in the wireless menu; its config
+ * needs the control socket for that menu and has to let it store networks.
+ * A network that names neither an SSID nor a BSSID, as in the config of the
+ * wpa_supplicant package, stands for any open network in reach: left out, so
+ * that the box connects to nothing but what was chosen */
+static bool prepareWpaConfig()
+{
+	std::string s, old, conf, network;
+	bool ctrl = false, update = false, named = false;
+	std::ifstream in(WPA_CONFIG);
+	while (in.is_open() && getline(in, s))
+	{
+		old += s + "\n";
+		std::string untrimmed = s;
+		const std::string line = trim(untrimmed);
+		if (!network.empty() || line == "network={")
+		{
+			network += s + "\n";
+			if (line.compare(0, 5, "ssid=") == 0 || line.compare(0, 6, "bssid=") == 0)
+				named = true;
+			if (line == "}")
+			{
+				if (named)
+					conf += network;
+				network.clear();
+				named = false;
+			}
+			continue;
+		}
+		if (s.compare(0, 15, "ctrl_interface=") == 0)
+			ctrl = true;
+		else if (s.compare(0, 14, "update_config=") == 0)
+		{
+			update = true;
+			s = "update_config=1";
+		}
+		conf += s + "\n";
+	}
+	in.close();
+	conf += network;
+	if (!update)
+		conf = "update_config=1\n" + conf;
+	if (!ctrl)
+		conf = "ctrl_interface=/var/run/wpa_supplicant\n" + conf;
+	/* the passphrases in the file are for root only */
+	if (conf == old)
+	{
+		if (chmod(WPA_CONFIG, 0600) < 0)
+			perror(WPA_CONFIG);
+		return true;
+	}
+
+	CAtomicFileWriter out(WPA_CONFIG, 0600);
+	if (!out.file())
+		return false;
+	fputs(conf.c_str(), out.file());
+	return out.commit();
+}
+#endif
 
 bool CNetworkConfig::canConfigure(void)
 {
+#ifdef ENABLE_IWD
+	/* iwd brings its interfaces up and runs DHCP on them itself */
+	if (wireless)
+		return false;
+#endif
 	return !systemManaged();
 }
 
@@ -44,28 +109,47 @@ bool CNetworkConfig::hasAutomaticStart(void)
 void CNetworkConfig::backendRead(void)
 {
 	inet_static = getInetAttributes(ifname, automatic_start, address, netmask, broadcast, gateway);
+	/* without an entry yet: offer the automatic start, or the interface
+	 * would stay down after the next start of the box */
+	if (!hasInterface(ifname))
+		automatic_start = true;
 }
 
-void CNetworkConfig::backendCommit(bool modified, bool nameserver_changed)
+bool CNetworkConfig::backendHasSetup(void)
 {
+	return hasInterface(ifname);
+}
+
+bool CNetworkConfig::backendCommit(bool modified, bool nameserver_changed, bool start)
+{
+	bool ok = true;
 	if (modified)
 	{
-		addLoopbackDevice("lo", true);
+		ok = addLoopbackDevice("lo", true);
 		if (inet_static)
 		{
 			if (validAddress(address) && validAddress(netmask) && (gateway.empty() || validAddress(gateway)))
-				setStaticAttributes(ifname, automatic_start, address, netmask, broadcast, gateway, wireless);
+				ok = setStaticAttributes(ifname, automatic_start, address, netmask, broadcast, gateway, wireless) && ok;
 			else
+			{
 				printf("CNetworkConfig::commitConfig: invalid address, %s not written\n", ifname.c_str());
+				ok = false;
+			}
 		}
 		else
-			setDhcpAttributes(ifname, automatic_start, wireless);
-
-		if (wireless && ((key != orig_key) || (ssid != orig_ssid)))
-			saveWpaConfig();
+			ok = setDhcpAttributes(ifname, automatic_start, wireless) && ok;
+		if (!ok)
+			printf("CNetworkConfig::commitConfig: /etc/network/interfaces not written\n");
 	}
+#ifndef ENABLE_IWD
+	if (wireless && (modified || start))
+		ok = prepareWpaConfig() && ok;
+#else
+	(void)start;
+#endif
 	if (nameserver_changed && (nameserver.empty() || validAddress(nameserver)))
 		netSetNameserver(nameserver);
+	return ok;
 }
 
 void CNetworkConfig::startNetwork(void)
@@ -82,7 +166,7 @@ void CNetworkConfig::startNetwork(void)
 	my_system(2, ifup.c_str(), ifname.c_str());
 
 	if (!inet_static)
-		init_vars();
+		readAssigned();
 }
 
 void CNetworkConfig::stopNetwork(void)
@@ -96,80 +180,12 @@ void CNetworkConfig::stopNetwork(void)
 	if (!validInterface(ifname))
 		return;
 
+#ifndef ENABLE_IWD
+	/* ifdown asks the DHCP client to give the address back and to end at the
+	 * same moment, and the client may end first. And it does nothing for an
+	 * interface that ifup could not start. That is how a wireless one without
+	 * a network ends up, and the wireless menu has started the client then */
+	CWpaClient::stopDhcp(ifname);
+#endif
 	my_system(2, ifdown.c_str(), ifname.c_str());
-}
-
-void CNetworkConfig::readWpaConfig()
-{
-	std::string   s;
-	std::ifstream in(WPA_CONFIG);
-
-	ssid = "";
-	key = "";
-	if(!in.is_open()) {
-		perror(WPA_CONFIG " read error");
-		return;
-	}
-	while(getline(in, s)) {
-		if(s[0] == '#')
-			continue;
-		std::string::size_type i = s.find('=');
-		if (i != std::string::npos) {
-			std::string n = s.substr(0, i);
-			std::string val = s.substr(i + 1, s.length() - (i + 1));
-
-			while((i = n.find(' ')) != std::string::npos)
-				n.erase(i, 1);
-			while((i = n.find('\t')) != std::string::npos)
-				n.erase(i, 1);
-
-			if((i = val.find('"')) != std::string::npos)
-				val.erase(i, 1);
-			if((i = val.rfind('"')) != std::string::npos)
-				val.erase(i, 1);
-
-			if(n == "ssid")
-				ssid = val;
-			else if(n == "psk")
-				key = val;
-		}
-	}
-}
-
-void CNetworkConfig::saveWpaConfig()
-{
-	if (!validSsid(ssid)) {
-		printf("CNetworkConfig::saveWpaConfig: invalid SSID, " WPA_CONFIG " not written\n");
-		return;
-	}
-	if (!validKey(key)) {
-		printf("CNetworkConfig::saveWpaConfig: invalid key, " WPA_CONFIG " not written\n");
-		return;
-	}
-
-	std::string conf = "# generated by neutrino\n";
-	conf += "ctrl_interface=/var/run/wpa_supplicant\n";
-	conf += "\n";
-	conf += "network={\n";
-	conf += "	ssid=\"" + ssid + "\"\n";
-	if (!key.empty()) {
-		conf += "	psk=\"" + key + "\"\n";
-		conf += "	proto=WPA WPA2\n";
-		conf += "	key_mgmt=WPA-PSK\n";
-		conf += "	pairwise=CCMP TKIP\n";
-		conf += "	group=CCMP TKIP\n";
-	} else {
-		conf += "	key_mgmt=NONE\n";
-	}
-	conf += "}\n";
-
-	/* the file holds the key, keep it to root */
-	int fd = open(WPA_CONFIG, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-	if (fd < 0) {
-		perror(WPA_CONFIG " write error");
-		return;
-	}
-	if (fchmod(fd, 0600) < 0 || write(fd, conf.c_str(), conf.length()) != (ssize_t)conf.length())
-		perror(WPA_CONFIG " write error");
-	close(fd);
 }
