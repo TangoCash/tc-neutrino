@@ -172,7 +172,7 @@ struct Online
 
 /* The answer, from the last quarter of an hour where there is one and fresh
    is false, or from a check run now. Blocks for as long as the check takes,
-   which is a ping and the download of a short list. NotSupported where
+   which is the download of a short list. NotSupported where
    nothing can check, which is the case in a build without the box. */
 Result<Online> online(bool fresh);
 

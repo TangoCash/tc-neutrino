@@ -256,7 +256,7 @@ const Endpoint kUpdateEndpoints[] = {
 	  "and nothing is installed; a newer image is installed from the box's own menu.\n\n"
 	  "The answer is kept for a quarter of an hour and given again within it, so opening "
 	  "a page twice does not ask the server twice; `fresh=true` asks now. Takes as long "
-	  "as a ping and the download of a short list, longer where the server does not "
+	  "as the download of a short list, up to half a minute where the server does not "
 	  "answer.\n\n"
 	  "A server that cannot be reached is an answer and not a refusal: `reached` is "
 	  "false.\n\n"

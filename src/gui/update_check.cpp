@@ -114,8 +114,8 @@ void *CFlashUpdateCheck::c4u_proc(void *)
 	   sleep between two rounds, a wait on the network inside curl, or a
 	   file opened, read or written - and never inside a malloc or between
 	   taking a mutex and the guard that gives it back, which would leave
-	   that lock taken for good. The ping, whose host lookup waits holding
-	   a lock of the C library, runs with cancellation off. */
+	   that lock taken for good. The host lookup, which waits holding a
+	   lock of the C library, runs on a thread of curl's own. */
 	pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, 0);
 	pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, 0);
 

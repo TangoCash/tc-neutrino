@@ -106,8 +106,6 @@ extern cVideo *videoDecoder;
 #define UPDATE_PROGRESS_INSTALL	80	// update downloaded and ready to install
 #define UPDATE_PROGRESS_DONE	100	// flash written
 
-int pinghost(const std::string &hostname, std::string *ip = NULL);
-
 static bool loadImageVersionConfig(CConfigFile &config)
 {
 	if (config.loadConfig(IMAGE_METADATA_FILE))
@@ -195,30 +193,12 @@ bool CFlashUpdate::checkOnlineVersion(coreapi::update::Online *out) {
 	std::ifstream urlFile(url_file.c_str());
 	if (urlFile >> url)
 	{
-		// extract domain name
-		std::string::size_type startpos, endpos;
-		std::string host;
-		startpos = url.find("//");
-		if (startpos != std::string::npos)
-		{
+		if (url.find("//") != std::string::npos)
 			update_php(url, curInfo.getType());
-			startpos += 2;
-			endpos = url.find('/', startpos);
-			host = url.substr(startpos, endpos - startpos);
-		}
-		dprintf(DEBUG_NORMAL, "[update] host %s\n", host.c_str());
-		/* Not cancellable while it runs: the host lookup inside takes a
-		   lock of the C library and waits on the network holding it, and
-		   a thread cancelled there would leave that lock taken for every
-		   later lookup in this process. The same goes for the lock that
-		   lets one ping run at a time. */
-		int cancel_state;
-		pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
-		const int reachable = host.empty() ? 0 : pinghost(host);
-		pthread_setcancelstate(cancel_state, NULL);
-		if (reachable != 1)
-			return false;
-		if (httpTool.downloadFile(url, gTmpPath LIST_OF_UPDATES_LOCAL_FILENAME, UPDATE_PROGRESS_LIST))
+		dprintf(DEBUG_NORMAL, "[update] url %s\n", url.c_str());
+		/* The download itself says whether the server is there: many do
+		   not answer a ping. Short limits, as this runs unasked too. */
+		if (httpTool.downloadFile(url, gTmpPath LIST_OF_UPDATES_LOCAL_FILENAME, UPDATE_PROGRESS_LIST, 5000, 30))
 		{
 			if (out)
 				out->reached = true;
